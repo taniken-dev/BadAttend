@@ -107,7 +107,7 @@ const MEMBER_STATUS_OPTIONS: {
 // 列としては読まず、get_reason_details（DB の関数）で読む
 const ATTENDANCE_COLS = 'id, status, result_status, reason, arrival_time, user_id'
 
-// 理由ごとの記述の例（記述は必須）
+// 理由ごとの記述の例（通常練習では記述は必須）
 const REASON_DETAIL_PLACEHOLDERS: Record<AbsenceReason, string> = {
   practice: '例：〇〇大会に出場',
   class:    '授業名を書いてください（例：線形代数）',
@@ -609,7 +609,7 @@ export default function CalendarView() {
     const detail = details.find(d => d.session.id === sessionId)
     if (!detail) return 'エラー'
     const session = detail.session
-    // 欠席・遅刻は理由と記述が必須（DB の require_reason_detail でも確かめる）
+    // 欠席・遅刻は理由が必須。通常練習は記述も必須（DB の require_reason_detail でも確かめる）
     const needsReason = status === 'absent_normal' || status === 'absent_emergency' || status === 'tardy'
     const existingRecord = detail.attendance.find(a => a.user_id === userId) ?? null
 
@@ -1268,8 +1268,10 @@ function DetailPanel({
     sessionStartAt === null || now >= sessionStartAt
   const selfIsAbsent = selfStatus === 'absent_normal'
   const selfIsTardy  = selfStatus === 'tardy'
-  // 欠席・遅刻は理由の区分と記述が必須
+  // 欠席・遅刻は理由の区分が必須。記述は通常練習なら必須（DB の require_reason_detail と同じ）。
+  // 合宿・部会・自主練の記述は任意（「その他」のときだけ必須）
   const selfNeedsReason = selfIsAbsent || selfIsTardy
+  const selfDetailRequired = selfNeedsReason && (isPlain || selfReason === 'other')
   // 遅刻の参加予定時刻は、練習開始の30分後から練習終了の1時間前（授業なら30分前）まで
   //（DB の arrival_time_limit と同じ上限。理由を変えて上限を超えた時刻は選び直してもらう）
   const arrivalOptions = arrivalTimeOptions(session.start_time, session.end_time, selfReason)
@@ -1327,7 +1329,8 @@ function DetailPanel({
     if (!selfStatus) return
     if (selfIsAbsent && absenceClosed) return
     if (selfIsTardy && tardyClosed) return
-    if (selfNeedsReason && (!selfReason || !selfDetail.trim())) return
+    if (selfNeedsReason && !selfReason) return
+    if (selfDetailRequired && !selfDetail.trim()) return
     if (selfIsTardy && !selfArrivalOk) return
     setSelfSubmitting(true)
     setSelfError(null)
@@ -1963,7 +1966,7 @@ function DetailPanel({
                 </div>
               )}
 
-              {/* 欠席・遅刻の理由（区分と記述はどちらも必須） */}
+              {/* 欠席・遅刻の理由（区分は必須。記述は通常練習なら必須） */}
               {((selfIsAbsent && !absenceClosed) || (selfIsTardy && !tardyClosed)) && (
                 <>
                   <div className="flex flex-col gap-1.5">
@@ -1996,7 +1999,11 @@ function DetailPanel({
                     onChange={e => setSelfDetail(e.target.value)}
                     className="input-field resize-none"
                     rows={2}
-                    placeholder={selfReason ? `${REASON_DETAIL_PLACEHOLDERS[selfReason]}（必須）` : '理由を選んでから、内容を書いてください（必須）'}
+                    placeholder={
+                      selfReason
+                        ? `${REASON_DETAIL_PLACEHOLDERS[selfReason]}（${selfDetailRequired ? '必須' : '任意'}）`
+                        : `理由を選んでから、内容を書いてください（${isPlain ? '必須' : '任意'}）`
+                    }
                     maxLength={200}
                   />
                   <p className="text-xs -mt-1" style={{ color: 'var(--gray-500)' }}>
@@ -2044,7 +2051,8 @@ function DetailPanel({
                     !selfStatus
                     || (selfIsAbsent && absenceClosed)
                     || (selfIsTardy && tardyClosed)
-                    || (selfNeedsReason && (!selfReason || !selfDetail.trim()))
+                    || (selfNeedsReason && !selfReason)
+                    || (selfDetailRequired && !selfDetail.trim())
                     || (selfIsTardy && !selfArrivalOk)
                     || selfSubmitting
                   }
