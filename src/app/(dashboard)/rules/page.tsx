@@ -200,7 +200,7 @@ export default async function RulesPage() {
           ))}
         </div>
         <div className="rounded-xl px-4 py-3 text-sm" style={{ background: 'var(--gray-50)', color: 'var(--gray-600)' }}>
-          欠席・遅刻のときは、理由を選んで内容も必ず書いてください。書いた内容は、本人とマネージャー・管理者・顧問だけが見られます（LINEグループやほかの部員には、理由の区分だけが表示されます）。
+          欠席・遅刻のときは、理由を選んで内容も必ず書いてください（通常の練習。部会・合宿・自主練は内容は任意です）。書いた内容は、本人とマネージャー・管理者・顧問だけが見られます（LINEグループやほかの部員には、理由の区分だけが表示されます）。
         </div>
       </section>
 
@@ -240,16 +240,19 @@ export default async function RulesPage() {
           次のときにイエローカードが1枚付きます。
         </p>
         <ul className="flex flex-col gap-2 text-sm" style={{ color: 'var(--gray-700)' }}>
-          <li className="flex gap-2"><span>・</span><span><strong>出欠を提出しないまま休んだ</strong>（無連絡欠席）</span></li>
           <li className="flex gap-2"><span>・</span><span><strong>出席・遅刻で登録したのに、連絡なく来なかった</strong>（無断キャンセル）</span></li>
-          <li className="flex gap-2"><span>・</span><span>部会の欠席など、幹部が判断したもの</span></li>
+          <li className="flex gap-2"><span>・</span><span><strong>連絡なく欠席した</strong>（出欠を提出しないまま休んだ）</span></li>
+          <li className="flex gap-2"><span>・</span><span>部会を欠席し、幹部が必要と判断した</span></li>
+          <li className="flex gap-2"><span>・</span><span>正当な理由なく係の仕事を繰り返し怠った</span></li>
+          <li className="flex gap-2"><span>・</span><span>その他、幹部が理由を示して必要と判断した</span></li>
         </ul>
         <div className="rounded-xl px-4 py-3 text-sm font-semibold" style={{ background: '#edf3ec', color: '#2f5f44' }}>
           提出して欠席を連絡すれば、イエローにはなりません。
         </div>
         <ul className="flex flex-col gap-2 text-sm" style={{ color: 'var(--gray-700)' }}>
           <li className="flex gap-2"><span>・</span><span>イエローは月が変わると消えます</span></li>
-          <li className="flex gap-2"><span>・</span><span>イエローがたまるとレッドカードになります。レッドカードは退部の対象で、理由を聞くために幹部と面談します</span></li>
+          <li className="flex gap-2"><span>・</span><span>同じ月にイエローが一定数に達したときや、正当な理由なく長期間練習に参加しないとき、事前の相談なく部費の滞納が1か月以上続いたときなどは、レッドカードになります（部則のとおり）</span></li>
+          <li className="flex gap-2"><span>・</span><span>レッドカードの人とは幹部が面談し、事情や改善の意思を確認します</span></li>
           <li className="flex gap-2"><span>・</span><span>今持っている枚数は、ホーム画面で確認できます</span></li>
         </ul>
       </section>
@@ -269,7 +272,7 @@ export default async function RulesPage() {
             '対象の練習日をタップする',
             '「出欠を連絡する」ボタンを押す',
             'ステータス（出席・遅刻・欠席）を選ぶ',
-            '欠席・遅刻の場合は理由を選び、内容を書く（必須）',
+            '欠席・遅刻の場合は理由を選び、内容を書く（通常の練習は必須）',
             '「連絡する」ボタンを押して完了',
           ].map((step, i) => (
             <li key={i} className="flex gap-3 items-start">
