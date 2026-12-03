@@ -17,6 +17,7 @@ import {
   type NoticeSession, type RegistrationPolicy,
 } from '@/lib/registration'
 import type { PracticeSession, AttendanceStatus, AbsenceReason, GoogleCalendarEvent } from '@/lib/types'
+import { mergeConfirmedRows, type ConfirmedRow } from '@/lib/bulk-confirm'
 
 type SessionMap = Record<string, PracticeSession[]>
 
@@ -382,73 +383,42 @@ export default function CalendarView() {
   }, [userId, details])
 
   // ── セッション全員の実績を一括確定（通常練習の未提出者は無連絡欠席にする） ──
+  // DB の confirm_session_results が1トランザクションで行う（#31）。失敗したら何も確定されない。
+  // 押した直後に画面を確定済みにし、失敗したら元に戻してエラーを出す
   const handleBulkConfirm = useCallback(async (sessionId: string) => {
     const detail = details.find(d => d.session.id === sessionId)
     if (!detail || !userId) return
     const sessionDate = detail.session.session_date
+    const wasConfirmed = detail.session.is_results_confirmed
 
-    // 未提出者の行を無連絡欠席で作る。確定の直前に本人が提出していた場合に
-    // 上書きしないよう、既存の行は無視する（ignoreDuplicates）
-    let created: EnrichedAttendance[] = []
-    if (isPlainPractice(detail.session) && detail.unsubmitted.length > 0) {
-      const { data, error } = await supabase
-        .from('attendance_records')
-        .upsert(
-          detail.unsubmitted.map(p => ({
-            session_id:    sessionId,
-            user_id:       p.id,
-            status:        'absent_unreported',
-            result_status: 'absent_unreported',
-            verified_by:   userId,
-          })),
-          { onConflict: 'session_id,user_id', ignoreDuplicates: true },
-        )
-        .select('id, status, result_status, reason, reason_detail, arrival_time, user_id')
-      if (error) {
-        alert(`未提出者の登録に失敗しました：${error.message}`)
-        return
-      }
-      const profileById = new Map(detail.unsubmitted.map(p => [p.id, p]))
-      created = ((data ?? []) as AttendanceRow[])
-        .filter(r => profileById.has(r.user_id))
-        .map(r => ({ ...r, profile: profileById.get(r.user_id)! }))
-    }
-    const createdIds = new Set(created.map(r => r.user_id))
+    // 未提出者を無連絡欠席にするのは通常練習だけ。すでに行がある人は DB 側で上書きしない
+    const unsubmittedIds = isPlainPractice(detail.session) ? detail.unsubmitted.map(p => p.id) : []
 
-    // result_status が未設定の行を status で埋める
-    const updates = detail.attendance
-      .filter(a => !a.result_status)
-      .map(a =>
-        supabase
-          .from('attendance_records')
-          .update({ result_status: a.status, verified_by: userId })
-          .eq('id', a.id)
-      )
-    await Promise.all(updates)
-
-    // セッションを確定済みに
-    await supabase
-      .from('practice_sessions')
-      .update({
-        is_results_confirmed: true,
-        results_confirmed_at: new Date().toISOString(),
-        results_confirmed_by: userId,
-      })
-      .eq('id', sessionId)
-
-    // ローカル state 更新
     updateDetail(sessionId, prev => ({
       ...prev,
       session: { ...prev.session, is_results_confirmed: true },
-      attendance: [
-        ...prev.attendance.map(a =>
-          a.result_status ? a : { ...a, result_status: a.status }
-        ),
-        ...created,
-      ],
-      unsubmitted: prev.unsubmitted.filter(p => !createdIds.has(p.id)),
+      attendance: prev.attendance.map(a => a.result_status ? a : { ...a, result_status: a.status }),
     }))
     patchSession(sessionDate, sessionId, { is_results_confirmed: true })
+
+    const { data, error } = await supabase.rpc('confirm_session_results', {
+      p_session:     sessionId,
+      p_unsubmitted: unsubmittedIds,
+    })
+    if (error) {
+      updateDetail(sessionId, () => detail)
+      patchSession(sessionDate, sessionId, { is_results_confirmed: wasConfirmed })
+      alert(`一括確定に失敗しました（何も確定されていません）：${error.message}`)
+      return
+    }
+
+    const merged = mergeConfirmedRows(detail.attendance, detail.unsubmitted, (data ?? []) as ConfirmedRow[])
+    updateDetail(sessionId, prev => ({
+      ...prev,
+      session: { ...prev.session, is_results_confirmed: true },
+      attendance: [...merged.attendance, ...merged.created],
+      unsubmitted: merged.unsubmitted,
+    }))
   }, [details, userId])
 
   // ── 個別実績を未確定に戻す ──────────────────────────────────
@@ -487,25 +457,13 @@ export default function CalendarView() {
   }, [details])
 
   // ── セッション全員の実績を未確定に戻す ──────────────────────
+  // DB の revert_session_results が1トランザクションで行う（#31）。失敗したら何も変わらない。
+  // 押した直後に画面を未確定にし、失敗したら元に戻してエラーを出す
   const handleRevertAll = useCallback(async (sessionId: string) => {
     const detail = details.find(d => d.session.id === sessionId)
     if (!detail) return
     const sessionDate = detail.session.session_date
-
-    const clears = detail.attendance
-      .filter(a => a.result_status)
-      .map(a =>
-        supabase
-          .from('attendance_records')
-          .update({ result_status: null, verified_by: null })
-          .eq('id', a.id)
-      )
-    await Promise.all(clears)
-
-    await supabase
-      .from('practice_sessions')
-      .update({ is_results_confirmed: false, results_confirmed_at: null })
-      .eq('id', sessionId)
+    const wasConfirmed = detail.session.is_results_confirmed
 
     updateDetail(sessionId, prev => ({
       ...prev,
@@ -513,6 +471,13 @@ export default function CalendarView() {
       attendance: prev.attendance.map(a => ({ ...a, result_status: null })),
     }))
     patchSession(sessionDate, sessionId, { is_results_confirmed: false })
+
+    const { error } = await supabase.rpc('revert_session_results', { p_session: sessionId })
+    if (error) {
+      updateDetail(sessionId, () => detail)
+      patchSession(sessionDate, sessionId, { is_results_confirmed: wasConfirmed })
+      alert(`全員の実績を戻せませんでした（何も変わっていません）：${error.message}`)
+    }
   }, [details])
 
   // ── 練習休止のトグル ─────────────────────────────────────
@@ -1432,9 +1397,10 @@ function DetailPanel({
         </h2>
 
         {/* バッジ行（全ロール共通） */}
-        {(session.is_results_confirmed || session.is_cancelled) && (
+        {(session.is_results_confirmed || reverting || session.is_cancelled) && (
           <div className="flex items-center gap-1.5 flex-wrap">
-            {session.is_results_confirmed && (
+            {/* 全解除の処理中は、押した直後に未確定になっても処理中の表示を残す */}
+            {(session.is_results_confirmed || reverting) && (
               <>
                 <span className="flex items-center gap-1 text-xs px-2 py-0.5 rounded-full font-semibold"
                   style={{ background: '#dbeddb', color: '#2f5f44' }}>
@@ -1444,7 +1410,7 @@ function DetailPanel({
                 {isManagerOrAdmin && (
                   <button
                     onClick={handleRevert}
-                    disabled={reverting}
+                    disabled={reverting || confirming}
                     className="flex items-center gap-1 text-xs px-2 py-0.5 rounded-full font-semibold cursor-pointer transition-opacity hover:opacity-70"
                     style={{ background: 'var(--gray-100)', color: 'var(--gray-500)', border: '1px solid var(--gray-200)' }}
                     title="全員の実績確定を解除"
@@ -1452,7 +1418,7 @@ function DetailPanel({
                     {reverting
                       ? <span className="w-2.5 h-2.5 border border-current border-t-transparent rounded-full animate-spin" />
                       : <RotateCcw size={10} />}
-                    全解除
+                    {reverting ? '解除中' : '全解除'}
                   </button>
                 )}
               </>
@@ -2070,10 +2036,11 @@ function DetailPanel({
             各メンバーの実績ステータスを個別に変更するか、「一括確定」で予定をそのまま実績として保存できます。
             {autoUnreportedCount > 0 && '未提出者は無連絡欠席として登録されます（後から個別に変更できます）。'}
           </p>
-          {(unconfirmedCount > 0 || autoUnreportedCount > 0) && (
+          {/* 確定の処理中は、押した直後に未確定が0になってもボタン（処理中の表示）を残す */}
+          {(confirming || unconfirmedCount > 0 || autoUnreportedCount > 0) && (
             <button
               onClick={handleBulk}
-              disabled={confirming}
+              disabled={confirming || reverting}
               className="flex items-center justify-center gap-2 py-2 rounded-xl text-sm font-semibold transition-all cursor-pointer active:scale-95 hover:opacity-80"
               style={{ background: '#448361', color: 'white', opacity: confirming ? 0.7 : 1 }}
             >
