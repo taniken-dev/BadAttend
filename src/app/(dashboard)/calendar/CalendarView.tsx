@@ -14,10 +14,14 @@ import { formatJst } from '@/lib/utils'
 import {
   LEGACY_POLICY, addDays, buildDeadlineNotice, checkSelfChange, formatDeadlineLabel,
   formatJstDateTime, getRegistrationWindow, getSessionRegistrationState, toJstDateStr,
+  absenceClosedMessage, absenceDeadline, isPastDeadline, tardyClosedMessage, tardyDeadline,
+  arrivalTimeLimit, arrivalTimeOptions,
   type NoticeSession, type RegistrationPolicy,
 } from '@/lib/registration'
 import type { PracticeSession, AttendanceStatus, AbsenceReason, GoogleCalendarEvent } from '@/lib/types'
 import { mergeConfirmedRows, type ConfirmedRow } from '@/lib/bulk-confirm'
+import { CARD_SELECT, type Card } from '@/lib/cards'
+import SessionYellow from '@/components/cards/SessionYellow'
 
 type SessionMap = Record<string, PracticeSession[]>
 
@@ -99,6 +103,19 @@ const MEMBER_STATUS_OPTIONS: {
   { value: 'absent_normal',label: '欠席', description: '理由を選択してください',   color: '#d44c47', icon: UserX },
 ]
 
+// 出欠記録の読み取り列。理由の記述（reason_detail）は本人と manager/admin/coach だけが読めるので、
+// 列としては読まず、get_reason_details（DB の関数）で読む
+const ATTENDANCE_COLS = 'id, status, result_status, reason, arrival_time, user_id'
+
+// 理由ごとの記述の例（通常練習では記述は必須）
+const REASON_DETAIL_PLACEHOLDERS: Record<AbsenceReason, string> = {
+  practice: '例：〇〇大会に出場',
+  class:    '授業名を書いてください（例：線形代数）',
+  sick:     '例：発熱のため',
+  personal: '例：家族の用事',
+  other:    '理由を具体的に書いてください',
+}
+
 const MEMBER_REASON_OPTIONS: {
   value: AbsenceReason; label: string; icon: React.ElementType; description: string; color: string
 }[] = [
@@ -108,15 +125,6 @@ const MEMBER_REASON_OPTIONS: {
   { value: 'personal', label: '私用',         icon: User,       description: '家族の事情、冠婚葬祭など',          color: '#cb912f' },
   { value: 'other',    label: 'その他',       icon: HelpCircle, description: '詳細を自由記述で入力してください',  color: '#6b7280' },
 ]
-
-const ARRIVAL_TIMES: string[] = (() => {
-  const times: string[] = []
-  for (let h = 15; h <= 22; h++) {
-    times.push(`${String(h).padStart(2, '0')}:00`)
-    if (h < 22) times.push(`${String(h).padStart(2, '0')}:30`)
-  }
-  return times
-})()
 
 const SELF_STATUS_LABELS: Partial<Record<AttendanceStatus, string>> = {
   present:           '出席',
@@ -280,19 +288,25 @@ export default function CalendarView() {
     setLoading(true)
 
     const sessionIds = daySessions.map(s => s.id)
-    const [{ data: atRows }, { data: allProfiles }] = await Promise.all([
+    const [{ data: atRows }, { data: allProfiles }, { data: detailRows }] = await Promise.all([
       supabase
         .from('attendance_records')
-        .select('id, status, result_status, reason, reason_detail, arrival_time, user_id, session_id')
+        .select(`${ATTENDANCE_COLS}, session_id`)
         .in('session_id', sessionIds),
       supabase
         .from('profiles')
         .select('id, full_name, display_name, avatar_url, grade, role, joined_at')
         .eq('is_approved', true)
         .eq('is_active', true),
+      // 理由の記述（部員には自分の分だけ、manager/admin/coach には全員分が返る）
+      supabase.rpc('get_reason_details', { p_session_ids: sessionIds }),
     ])
 
-    const rows     = (atRows ?? []) as (AttendanceRow & { session_id: string })[]
+    const detailMap = new Map(
+      ((detailRows ?? []) as { id: string; reason_detail: string | null }[]).map(d => [d.id, d.reason_detail])
+    )
+    const rows = ((atRows ?? []) as (AttendanceRow & { session_id: string })[])
+      .map(r => ({ ...r, reason_detail: detailMap.get(r.id) ?? null }))
     const everyone = (allProfiles ?? []) as MemberProfile[]
     const profileMap = Object.fromEntries(everyone.map(p => [p.id, p]))
 
@@ -332,7 +346,7 @@ export default function CalendarView() {
         result_status: newStatus,
         verified_by: userId,
       }, { onConflict: 'session_id,user_id' })
-      .select('id, status, result_status, reason, reason_detail, user_id')
+      .select(ATTENDANCE_COLS)
       .single()
     if (error || !data) return
     updateDetail(sessionId, prev => ({
@@ -542,7 +556,7 @@ export default function CalendarView() {
           arrival_time: arrivalTime ?? null,
           reported_at:  new Date().toISOString(),
         })
-        .select('id, status, result_status, reason, reason_detail, arrival_time, user_id')
+        .select(ATTENDANCE_COLS)
         .single()
       if (error || !data) {
         console.error('voluntary insert error:', error)
@@ -595,7 +609,8 @@ export default function CalendarView() {
     const detail = details.find(d => d.session.id === sessionId)
     if (!detail) return 'エラー'
     const session = detail.session
-    const needsReason = status === 'absent_normal' || status === 'absent_emergency'
+    // 欠席・遅刻は理由が必須。通常練習は記述も必須（DB の require_reason_detail でも確かめる）
+    const needsReason = status === 'absent_normal' || status === 'absent_emergency' || status === 'tardy'
     const existingRecord = detail.attendance.find(a => a.user_id === userId) ?? null
 
     const payload: Record<string, unknown> = {
@@ -618,7 +633,7 @@ export default function CalendarView() {
         .from('attendance_records')
         .update(payload)
         .eq('id', existingRecord.id)
-        .select('id, status, result_status, reason, reason_detail, arrival_time, user_id')
+        .select(ATTENDANCE_COLS)
         .single()
       resultData = data as AttendanceRow | null
       dbError = error
@@ -626,13 +641,14 @@ export default function CalendarView() {
       const { data, error } = await supabase
         .from('attendance_records')
         .insert(payload)
-        .select('id, status, result_status, reason, reason_detail, arrival_time, user_id')
+        .select(ATTENDANCE_COLS)
         .single()
       resultData = data as AttendanceRow | null
       dbError = error
     }
 
     if (dbError || !resultData) return (dbError as { message?: string })?.message ?? 'エラーが発生しました'
+    resultData = { ...resultData, reason_detail: (payload.reason_detail as string | null) ?? null }
 
     // 当日欠席・当日遅刻・事前欠席変更はグループLINEに通知（変更時のみ・初回登録は除外）
     const regState = getSessionRegistrationState(new Date(), session.session_date, policy ?? LEGACY_POLICY)
@@ -651,7 +667,6 @@ export default function CalendarView() {
           sessionId: session.id,
           status,
           reason,
-          reasonDetail,
           arrivalTime,
           isAdvance: isAdvanceAbsent,
         }),
@@ -1183,6 +1198,21 @@ function DetailPanel({
 
   const myRecord = attendance.find(a => a.user_id === userId) ?? null
 
+  // この練習のイエロー（manager/admin の実績確定画面に出す）。出欠が変わるたびに読み直す
+  // （自動のイエローは DB のトリガーが付けるため）
+  const [sessionCards, setSessionCards] = useState<Card[]>([])
+  const [cardsVersion, setCardsVersion] = useState(0)
+  const showCards = isManagerOrAdmin && !session.is_voluntary && !session.is_cancelled
+  const reloadSessionCards = useCallback(() => setCardsVersion(v => v + 1), [])
+  useEffect(() => {
+    if (!showCards) return
+    let ignore = false
+    createClient().from('cards').select(CARD_SELECT).eq('session_id', session.id)
+      .then(({ data }) => { if (!ignore) setSessionCards((data ?? []) as Card[]) })
+    return () => { ignore = true }
+  }, [showCards, session.id, attendance, cardsVersion])
+  const cardsOf = (memberId: string) => sessionCards.filter(c => c.user_id === memberId)
+
   const now = new Date()
   const todayForWindow = toJstDateStr(now)
   const isPlain = isPlainPractice(session)
@@ -1211,6 +1241,15 @@ function DetailPanel({
         )
   const isLateChange = lateChangeOptions.length > 0
 
+  // 当日の連絡締切（通常練習のみ。DB の enforce_same_day_deadline と同じ判定）
+  //   出席・遅刻 → 欠席は練習開始まで、出席 → 遅刻（参加予定時刻の変更も）は練習終了の1時間前まで。
+  //   ボタンは隠さず、選んだときに警告を出して送信させない
+  const absenceCloseAt = isPlain && !session.is_cancelled ? absenceDeadline(session.session_date, session.start_time) : null
+  const tardyCloseAt   = isPlain && !session.is_cancelled ? tardyDeadline(session.session_date, session.end_time) : null
+  const registeredToAttend = !!myRecord && (myRecord.status === 'present' || myRecord.status === 'tardy')
+  const absenceClosed = registeredToAttend && isPastDeadline(now, absenceCloseAt)
+  const tardyClosed   = registeredToAttend && isPastDeadline(now, tardyCloseAt)
+
   // 登録も変更もできない通常練習（締切後・受付前など）の案内
   const closedNotice: string | null =
     !policy || canRegister || isLateChange || session.is_cancelled || !isPlain || regState.isPastSession
@@ -1229,6 +1268,15 @@ function DetailPanel({
     sessionStartAt === null || now >= sessionStartAt
   const selfIsAbsent = selfStatus === 'absent_normal'
   const selfIsTardy  = selfStatus === 'tardy'
+  // 欠席・遅刻は理由の区分が必須。記述は通常練習なら必須（DB の require_reason_detail と同じ）。
+  // 合宿・部会・自主練の記述は任意（「その他」のときだけ必須）
+  const selfNeedsReason = selfIsAbsent || selfIsTardy
+  const selfDetailRequired = selfNeedsReason && (isPlain || selfReason === 'other')
+  // 遅刻の参加予定時刻は、練習開始の30分後から練習終了の1時間前（授業なら30分前）まで
+  //（DB の arrival_time_limit と同じ上限。理由を変えて上限を超えた時刻は選び直してもらう）
+  const arrivalOptions = arrivalTimeOptions(session.start_time, session.end_time, selfReason)
+  const arrivalLimit   = arrivalTimeLimit(session.end_time, selfReason)
+  const selfArrivalOk  = !!selfArrivalTime && arrivalOptions.includes(selfArrivalTime)
 
   function openSelfForm(editing = false) {
     setSelfIsEditing(editing)
@@ -1248,7 +1296,7 @@ function DetailPanel({
           : myRecord.status
       ) as AttendanceStatus
       setSelfStatus(displayStatus)
-      const needsReason = myRecord.status === 'absent_normal' || myRecord.status === 'absent_emergency'
+      const needsReason = myRecord.status === 'absent_normal' || myRecord.status === 'absent_emergency' || myRecord.status === 'tardy'
       setSelfReason(needsReason ? (myRecord.reason as AbsenceReason | null) : null)
       setSelfDetail(needsReason ? (myRecord.reason_detail ?? '') : '')
       // 遅刻の場合は arrival_time を復元（"HH:MM:SS" → "HH:MM"）
@@ -1279,9 +1327,11 @@ function DetailPanel({
   async function handleSelfSubmit(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault()
     if (!selfStatus) return
-    if (selfIsAbsent && !selfReason) return
-    if (selfIsAbsent && selfReason === 'other' && !selfDetail.trim()) return
-    if (selfIsTardy && !selfArrivalTime) return
+    if (selfIsAbsent && absenceClosed) return
+    if (selfIsTardy && tardyClosed) return
+    if (selfNeedsReason && !selfReason) return
+    if (selfDetailRequired && !selfDetail.trim()) return
+    if (selfIsTardy && !selfArrivalOk) return
     setSelfSubmitting(true)
     setSelfError(null)
     // 当日欠席ウィンドウ中は absent_normal → absent_emergency に変換
@@ -1289,8 +1339,8 @@ function DetailPanel({
       isSameDayWindow && selfStatus === 'absent_normal' ? 'absent_emergency' : selfStatus
     const err = await onSelfRegister(
       actualStatus,
-      selfIsAbsent ? selfReason : null,
-      selfIsAbsent ? selfDetail : '',
+      selfNeedsReason ? selfReason : null,
+      selfNeedsReason ? selfDetail : '',
       selfIsTardy ? selfArrivalTime : null,
     )
     setSelfSubmitting(false)
@@ -1862,7 +1912,7 @@ function DetailPanel({
               )}
 
               {/* 当日欠席バナー */}
-              {isSameDayWindow && selfIsAbsent && (
+              {isSameDayWindow && selfIsAbsent && !absenceClosed && (
                 <div className="flex items-center gap-2 px-3 py-2.5 rounded-xl text-xs font-semibold"
                   style={{ background: '#fdecc8', color: '#6e4a1a', border: '1px solid #e3c47f' }}>
                   <AlertCircle size={13} className="shrink-0" />
@@ -1871,7 +1921,7 @@ function DetailPanel({
               )}
 
               {/* 当日遅刻バナー */}
-              {isSameDayWindow && selfIsTardy && (
+              {isSameDayWindow && selfIsTardy && !tardyClosed && (
                 <div className="flex items-center gap-2 px-3 py-2.5 rounded-xl text-xs font-semibold"
                   style={{ background: '#fdecc8', color: '#6e4a1a', border: '1px solid #e3c47f' }}>
                   <AlertCircle size={13} className="shrink-0" />
@@ -1889,7 +1939,7 @@ function DetailPanel({
                     || (value === 'absent_normal' && (selfStatus === 'absent_emergency' || selfStatus === 'absent_unreported'))
                   return (
                     <button key={value} type="button"
-                      onClick={() => { setSelfStatus(value); if (value !== 'absent_normal') setSelfReason(null) }}
+                      onClick={() => { setSelfStatus(value); if (value === 'present') { setSelfReason(null); setSelfDetail('') } }}
                       className="flex flex-col items-center gap-2 py-3 rounded-xl text-center transition-all"
                       style={{
                         border: `1.5px solid ${active ? color : 'var(--gray-200)'}`,
@@ -1907,8 +1957,17 @@ function DetailPanel({
                 })}
               </div>
 
-              {/* 欠席理由 */}
-              {selfIsAbsent && (
+              {/* 締切後に欠席・遅刻を選んだときの警告（送信できない） */}
+              {((selfIsAbsent && absenceClosed) || (selfIsTardy && tardyClosed)) && (
+                <div className="flex items-start gap-2 px-3 py-3 rounded-xl text-sm font-bold"
+                  style={{ background: '#ffe2dd', color: '#a8423d', border: '1.5px solid #e5a49e' }}>
+                  <AlertCircle size={16} className="shrink-0 mt-0.5" />
+                  {selfIsAbsent ? absenceClosedMessage(absenceCloseAt!) : tardyClosedMessage(tardyCloseAt!)}
+                </div>
+              )}
+
+              {/* 欠席・遅刻の理由（区分は必須。記述は通常練習なら必須） */}
+              {((selfIsAbsent && !absenceClosed) || (selfIsTardy && !tardyClosed)) && (
                 <>
                   <div className="flex flex-col gap-1.5">
                     {MEMBER_REASON_OPTIONS.map(({ value, label, icon: Icon, description, color }) => {
@@ -1940,18 +1999,32 @@ function DetailPanel({
                     onChange={e => setSelfDetail(e.target.value)}
                     className="input-field resize-none"
                     rows={2}
-                    placeholder={selfReason === 'other' ? '欠席理由を入力してください（必須）' : '補足事項があれば入力してください'}
+                    placeholder={
+                      selfReason
+                        ? `${REASON_DETAIL_PLACEHOLDERS[selfReason]}（${selfDetailRequired ? '必須' : '任意'}）`
+                        : `理由を選んでから、内容を書いてください（${isPlain ? '必須' : '任意'}）`
+                    }
                     maxLength={200}
                   />
+                  <p className="text-xs -mt-1" style={{ color: 'var(--gray-500)' }}>
+                    書いた内容は、本人とマネージャー・管理者・顧問だけが見られます
+                  </p>
                 </>
               )}
 
               {/* 遅刻：何時から参加するか選択 */}
-              {selfIsTardy && (
+              {selfIsTardy && !tardyClosed && (
                 <div className="flex flex-col gap-1.5">
-                  <p className="text-xs font-semibold" style={{ color: 'var(--gray-500)' }}>何時から参加予定？（必須）</p>
+                  <p className="text-xs font-semibold" style={{ color: 'var(--gray-500)' }}>
+                    何時から参加予定？（必須）
+                    {arrivalLimit && (
+                      <span className="font-normal ml-1">
+                        {arrivalLimit}まで{selfReason === 'class' ? '（授業のため）' : selfReason ? '' : '・授業なら30分遅くまで選べます'}
+                      </span>
+                    )}
+                  </p>
                   <div className="grid grid-cols-3 gap-2">
-                    {ARRIVAL_TIMES.map(time => {
+                    {arrivalOptions.map(time => {
                       const active = selfArrivalTime === time
                       return (
                         <button key={time} type="button"
@@ -1976,9 +2049,11 @@ function DetailPanel({
                   className="btn-primary flex-1"
                   disabled={
                     !selfStatus
-                    || (selfIsAbsent && !selfReason)
-                    || (selfIsAbsent && selfReason === 'other' && !selfDetail.trim())
-                    || (selfIsTardy && !selfArrivalTime)
+                    || (selfIsAbsent && absenceClosed)
+                    || (selfIsTardy && tardyClosed)
+                    || (selfNeedsReason && !selfReason)
+                    || (selfDetailRequired && !selfDetail.trim())
+                    || (selfIsTardy && !selfArrivalOk)
                     || selfSubmitting
                   }
                 >
@@ -2222,6 +2297,12 @@ function DetailPanel({
                   {/* 欠席理由 */}
                   {a.reason && <ReasonBadge reason={a.reason} reasonDetail={a.reason_detail} />}
 
+                  {/* イエロー（自動の表示と、手動の付与） */}
+                  {showCards && (
+                    <SessionYellow userId={a.user_id} sessionId={session.id}
+                      cards={cardsOf(a.user_id)} onChanged={reloadSessionCards} />
+                  )}
+
                   {/* 予定 + 実績 */}
                   <div className="flex items-center gap-2 flex-wrap mt-1.5">
                     {/* 未確定: 予定バッジ（＋開始時刻以降なら実績プルダウン＋確定ボタン） */}
@@ -2390,6 +2471,14 @@ function DetailPanel({
                     <span className="text-xs" style={{ color: 'var(--gray-400)' }}>
                       {p.grade}年生
                     </span>
+
+                    {/* 手動イエロー（部会の欠席など） */}
+                    {showCards && (
+                      <div className="w-full order-last">
+                        <SessionYellow userId={p.id} sessionId={session.id}
+                          cards={cardsOf(p.id)} onChanged={reloadSessionCards} />
+                      </div>
+                    )}
 
                     {isManagerOrAdmin && canRegisterResult && !session.is_cancelled && (
                       <div className="flex items-center gap-1.5 ml-auto">
