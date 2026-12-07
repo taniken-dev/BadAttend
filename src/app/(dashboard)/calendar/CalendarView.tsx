@@ -23,6 +23,8 @@ import { CARD_SELECT, type Card } from '@/lib/cards'
 import SessionYellow from '@/components/cards/SessionYellow'
 import PendingBanner from '@/components/PendingBanner'
 import { loadPendingData, pendingFrom, type PendingData } from '@/lib/pending-load'
+import { DEFAULT_NOTIFICATION_SETTINGS, type NotificationSettings } from '@/lib/notification-settings'
+import { loadNotificationSettings } from '@/lib/notification-settings-load'
 
 type SessionMap = Record<string, PracticeSession[]>
 
@@ -204,7 +206,11 @@ export default function CalendarView({
   const [myJoinedAt,  setMyJoinedAt]  = useState<string | null>(null)
   const [toast,       setToast]       = useState<string | null>(null)
   const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
-  const pending = viewRole !== 'coach' && pendingData ? pendingFrom(pendingData, myJoinedAt, today) : null
+  // 通知のオン・オフ（#59。読めるまでは今までどおりオン）
+  const [notifySettings, setNotifySettings] = useState<NotificationSettings>(DEFAULT_NOTIFICATION_SETTINGS)
+  const pending = viewRole !== 'coach' && pendingData && notifySettings.reminder_banner
+    ? pendingFrom(pendingData, myJoinedAt, today)
+    : null
   const showToast = (msg: string) => {
     if (toastTimer.current) clearTimeout(toastTimer.current)
     setToast(msg)
@@ -234,6 +240,7 @@ export default function CalendarView({
       if (!user) return
       setUserId(user.id)
       loadPendingData(supabase, user.id).then(setPendingData).catch(() => {})
+      loadNotificationSettings(supabase).then(setNotifySettings)
       supabase.from('profiles').select('joined_at').eq('id', user.id).maybeSingle()
         .then(({ data }) => setMyJoinedAt((data as { joined_at: string | null } | null)?.joined_at ?? null))
     })
@@ -641,7 +648,7 @@ export default function CalendarView({
       const before = pendingFrom(pendingData, myJoinedAt, new Date())
       const next: PendingData = { ...pendingData, submitted: [...pendingData.submitted, sessionId] }
       setPendingData(next)
-      if (before?.dates.includes(session.session_date)) {
+      if (notifySettings.reminder_toast && before?.dates.includes(session.session_date)) {
         const after = pendingFrom(next, myJoinedAt, new Date())
         showToast(after
           ? `登録しました。残り${after.dates.length}回：${formatDateList(after.dates)}`
@@ -665,7 +672,7 @@ export default function CalendarView({
     })
 
     return null
-  }, [details, userId, policy, pendingData, myJoinedAt])
+  }, [details, userId, policy, pendingData, myJoinedAt, notifySettings])
 
   // ── 締切のお知らせ文の材料を集める（manager/admin専用） ─────────
   // 同じ締切を持つ通常練習（休止を除く）ごとに未提出者を出す
