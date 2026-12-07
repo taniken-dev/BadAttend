@@ -21,10 +21,9 @@ import {
 import type { Profile, SkillRank } from '@/lib/types'
 import { formatJst, getSkillRankLabel } from '@/lib/utils'
 import { useViewRole } from '@/contexts/ViewRoleContext'
-import type { OrphanUser, CardPolicy } from './page'
+import type { OrphanUser } from './page'
 import MemberCards from '@/components/cards/MemberCards'
 import { groupCardsByUser, isActive, sortRedFirst, type Card } from '@/lib/cards'
-import { formatDateLabel } from '@/lib/registration'
 
 const SKILL_RANK_OPTIONS: { value: SkillRank; label: string }[] = [
   { value: 1, label: '1 — E級' },
@@ -55,7 +54,6 @@ export default function MembersManager({
   cards = [],
   sessionDates = {},
   today,
-  cardPolicy = null,
 }: {
   members: Profile[]
   currentUserId: string
@@ -63,7 +61,6 @@ export default function MembersManager({
   cards?: Card[]
   sessionDates?: Record<string, string>
   today: string
-  cardPolicy?: CardPolicy | null
 }) {
   const supabase = createClient()
   const router = useRouter()
@@ -368,25 +365,6 @@ export default function MembersManager({
         </div>
       )}
 
-      {/* カードの設定（管理者のみ。値は DB の card_policy をそのまま表示する） */}
-      {viewRole === 'admin' && cardPolicy && (
-        <div className="card animate-slide-up flex flex-col gap-2" style={{ animationDelay: '0.08s' }}>
-          <h2 className="text-base font-bold" style={{ color: 'var(--gray-900)', letterSpacing: '-0.02em' }}>
-            カードの設定
-          </h2>
-          <div className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-sm" style={{ color: 'var(--gray-700)' }}>
-            <span style={{ color: 'var(--gray-500)' }}>適用開始</span>
-            <span>{cardPolicy.start_date ? `${formatDateLabel(cardPolicy.start_date)}の練習から` : '未設定（カードは付きません）'}</span>
-            <span style={{ color: 'var(--gray-500)' }}>レッド（イエロー）</span>
-            <span>{cardPolicy.yellow_per_red ? `同じ月にイエロー ${cardPolicy.yellow_per_red} 枚ごと` : '未設定'}</span>
-            <span style={{ color: 'var(--gray-500)' }}>レッド（連続欠席）</span>
-            <span>{cardPolicy.streak_per_red ? `通常練習を ${cardPolicy.streak_per_red} 回連続で休んだら` : '未設定'}</span>
-          </div>
-          <p className="text-xs" style={{ color: 'var(--gray-500)' }}>
-            この値は管理者にだけ表示されます。部員には伝えないでください。変更はシステム担当がデータベース（card_policy）で行います。
-          </p>
-        </div>
-      )}
 
       {/* 承認済み部員 */}
       <div className="card animate-slide-up" style={{ animationDelay: '0.1s' }}>
