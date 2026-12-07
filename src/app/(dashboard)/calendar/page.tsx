@@ -16,5 +16,6 @@ export default async function CalendarPage({
   const date = typeof sp.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(sp.date) ? sp.date : null
   const register = sp.register === '1'
 
-  return <CalendarView initialDate={date} autoRegister={!!date && register} />
+  // 同じカレンダーの画面の帯から来たときも、日付が変われば作り直して開き直す
+  return <CalendarView key={`${date ?? ''}:${register ? 1 : 0}`} initialDate={date} autoRegister={!!date && register} />
 }

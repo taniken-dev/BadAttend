@@ -1158,7 +1158,11 @@ function DetailPanel({
   const [voluntaryIsEditing,      setVoluntaryIsEditing]      = useState(false)
 
   // セッションが変わったらフォームをリセット
+  // （作った直後は何もしない。帯の［登録する］から来たときに開いた入力欄を閉じないため）
+  const resetForSessionId = useRef(session.id)
   useEffect(() => {
+    if (resetForSessionId.current === session.id) return
+    resetForSessionId.current = session.id
     setSelfFormOpen(false)
     setSelfStatus(null)
     setSelfReason(null)
