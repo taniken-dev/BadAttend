@@ -130,7 +130,7 @@ const SELF_STATUS_LABELS: Partial<Record<AttendanceStatus, string>> = {
   tardy:             '遅刻',
   absent_normal:     '欠席',
   absent_emergency:  '当日欠席',
-  absent_unreported: '無断欠席',
+  absent_unreported: '無連絡欠席',
 }
 
 const RESULT_STATUS_OPTIONS: { value: AttendanceStatus; label: string; color: string }[] = [
