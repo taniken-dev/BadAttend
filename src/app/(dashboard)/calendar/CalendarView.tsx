@@ -1,6 +1,6 @@
 'use client'
 
-import { useState, useEffect, useCallback } from 'react'
+import { useState, useEffect, useCallback, useRef } from 'react'
 import { createClient } from '@/lib/supabase/client'
 import {
   ChevronLeft, ChevronRight, ChevronDown, ChevronUp, MapPin, Clock, Users,
@@ -15,12 +15,14 @@ import {
   LEGACY_POLICY, addDays, buildDeadlineNotice, checkSelfChange, formatDeadlineLabel,
   formatJstDateTime, getRegistrationWindow, getSessionRegistrationState, toJstDateStr,
   absenceClosedMessage, absenceDeadline, isPastDeadline, tardyClosedMessage, tardyDeadline,
-  arrivalTimeLimit, arrivalTimeOptions,
+  arrivalTimeLimit, arrivalTimeOptions, formatDateList,
   type NoticeSession, type RegistrationPolicy,
 } from '@/lib/registration'
 import type { PracticeSession, AttendanceStatus, AbsenceReason, GoogleCalendarEvent } from '@/lib/types'
 import { CARD_SELECT, type Card } from '@/lib/cards'
 import SessionYellow from '@/components/cards/SessionYellow'
+import PendingBanner from '@/components/PendingBanner'
+import { loadPendingData, pendingFrom, type PendingData } from '@/lib/pending-load'
 
 type SessionMap = Record<string, PracticeSession[]>
 
@@ -167,14 +169,24 @@ function sortDaySessions(list: PracticeSession[]): PracticeSession[] {
   return [...list].sort((a, b) => rank(a) - rank(b))
 }
 
-export default function CalendarView() {
+export default function CalendarView({
+  initialDate = null,
+  autoRegister = false,
+}: {
+  // ?date=YYYY-MM-DD で開いた日（ホームなどの未提出の帯の［登録する］から来たとき）
+  initialDate?: string | null
+  // ?register=1 なら、その日の出欠の入力欄まで開く
+  autoRegister?: boolean
+}) {
   const supabase = createClient()
   const today    = new Date()
   const todayStr = toJstDateStr(today)
 
   const { viewRole } = useViewRole()
   const [userId,       setUserId]      = useState<string | null>(null)
-  const [current,      setCurrent]     = useState(new Date(today.getFullYear(), today.getMonth(), 1))
+  const [current,      setCurrent]     = useState(() => initialDate
+    ? new Date(Number(initialDate.slice(0, 4)), Number(initialDate.slice(5, 7)) - 1, 1)
+    : new Date(today.getFullYear(), today.getMonth(), 1))
   const [sessions,     setSessions]    = useState<SessionMap>({})
   const [gcalEvents,   setGcalEvents]  = useState<Record<string, GoogleCalendarEvent[]>>({})
   const [selectedDate, setSelectedDate] = useState<string | null>(null)
@@ -186,6 +198,22 @@ export default function CalendarView() {
   const canManageSessions = viewRole === 'manager' || viewRole === 'admin'
   // 登録ルールの設定（取得できなければ旧ルール。読み込み中は null）
   const [policy, setPolicy] = useState<RegistrationPolicy | null>(null)
+
+  // 未提出の催促（#58）：帯と、登録した直後の小さな通知
+  const [pendingData, setPendingData] = useState<PendingData | null>(null)
+  const [myJoinedAt,  setMyJoinedAt]  = useState<string | null>(null)
+  const [toast,       setToast]       = useState<string | null>(null)
+  const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const pending = viewRole !== 'coach' && pendingData ? pendingFrom(pendingData, myJoinedAt, today) : null
+  const showToast = (msg: string) => {
+    if (toastTimer.current) clearTimeout(toastTimer.current)
+    setToast(msg)
+    toastTimer.current = setTimeout(() => setToast(null), 3500)
+  }
+
+  // 帯の［登録する］から来たときに、その日の入力欄を一度だけ開く
+  const [autoOpenDate, setAutoOpenDate] = useState<string | null>(autoRegister ? initialDate : null)
+  const deepLinkHandled = useRef(false)
 
   // details 配列内の特定セッションのみを更新する
   const updateDetail = (sessionId: string, updater: (d: DayDetail) => DayDetail) => {
@@ -205,6 +233,9 @@ export default function CalendarView() {
     supabase.auth.getUser().then(({ data: { user } }) => {
       if (!user) return
       setUserId(user.id)
+      loadPendingData(supabase, user.id).then(setPendingData).catch(() => {})
+      supabase.from('profiles').select('joined_at').eq('id', user.id).maybeSingle()
+        .then(({ data }) => setMyJoinedAt((data as { joined_at: string | null } | null)?.joined_at ?? null))
     })
     supabase
       .from('registration_policy')
@@ -326,6 +357,27 @@ export default function CalendarView() {
     setDetails(newDetails)
     setLoading(false)
   }, [sessions, selectedDate, gcalEvents])
+
+  // 日付を押したとき（帯から来たときの自動の入力欄は、ほかの日を押したら開かない）
+  const handleUserDayClick = (dateStr: string) => {
+    setAutoOpenDate(null)
+    handleDayClick(dateStr)
+  }
+
+  // 帯の［登録する］（?date=…）から来たら、その月の練習を読み込んだ後に、その日を一度だけ開く
+  useEffect(() => {
+    if (!initialDate || deepLinkHandled.current) return
+    if (!(sessions[initialDate]?.length)) return
+    // 描画が落ち着いてから開く（effect の中で直接 state を変えない）
+    const t = setTimeout(() => {
+      if (deepLinkHandled.current) return
+      deepLinkHandled.current = true
+      // 再読み込みでもう一度開かないよう、URL から ?date= を外す
+      window.history.replaceState(null, '', '/calendar')
+      void handleDayClick(initialDate)
+    }, 0)
+    return () => clearTimeout(t)
+  }, [initialDate, sessions, handleDayClick])
 
   // ── 未提出者に実績を新規登録（manager/admin専用） ─────────
   const handleRegisterResultForUnsubmitted = useCallback(async (
@@ -584,6 +636,19 @@ export default function CalendarView() {
       }).catch(() => {})
     }
 
+    // 未提出の催促を数え直し、提出期間中の通常練習を初めて出したときは、残りを小さな通知で出す
+    if (!existingRecord && pendingData) {
+      const before = pendingFrom(pendingData, myJoinedAt, new Date())
+      const next: PendingData = { ...pendingData, submitted: [...pendingData.submitted, sessionId] }
+      setPendingData(next)
+      if (before?.dates.includes(session.session_date)) {
+        const after = pendingFrom(next, myJoinedAt, new Date())
+        showToast(after
+          ? `登録しました。残り${after.dates.length}回：${formatDateList(after.dates)}`
+          : '登録しました。この期間の練習はすべて提出しました')
+      }
+    }
+
     updateDetail(sessionId, prev => {
       const profile =
         prev.attendance.find(a => a.user_id === userId)?.profile ??
@@ -600,7 +665,7 @@ export default function CalendarView() {
     })
 
     return null
-  }, [details, userId, policy])
+  }, [details, userId, policy, pendingData, myJoinedAt])
 
   // ── 締切のお知らせ文の材料を集める（manager/admin専用） ─────────
   // 同じ締切を持つ通常練習（休止を除く）ごとに未提出者を出す
@@ -678,6 +743,20 @@ export default function CalendarView() {
         </p>
       </div>
 
+      {/* 未提出の催促（閉じられない。締切の当日は赤） */}
+      {pending && <PendingBanner reminder={pending} />}
+
+      {/* 登録した直後の小さな通知（数秒で消える） */}
+      <div role="status" aria-live="polite"
+        className="fixed top-18 left-1/2 -translate-x-1/2 md:left-auto md:right-6 md:translate-x-0 z-50 pointer-events-none">
+        {toast && (
+          <div className="alert-success shadow-md" style={{ minWidth: 240, maxWidth: 340 }}>
+            <CheckCircle2 size={15} className="shrink-0" />
+            <span>{toast}</span>
+          </div>
+        )}
+      </div>
+
       {/* カレンダー本体 */}
       <div className="card animate-slide-up" style={{ animationDelay: '0.05s', padding: '16px' }}>
         {/* 月ナビ */}
@@ -749,7 +828,7 @@ export default function CalendarView() {
 
             return (
               <div key={dateStr}
-                onClick={() => handleDayClick(dateStr)}
+                onClick={() => handleUserDayClick(dateStr)}
                 className="flex flex-col items-center py-1.5 rounded-xl transition-all duration-150 select-none"
                 style={{
                   cursor:     isClickable ? 'pointer' : 'default',
@@ -888,6 +967,7 @@ export default function CalendarView() {
                       canSelfRegister={viewRole !== 'coach'}
                       userId={userId}
                       policy={policy}
+                      autoOpenSelfForm={autoOpenDate === d.session.session_date && isPlain}
                       onSelfRegister={(status, reason, reasonDetail, arrivalTime) =>
                         handleSelfRegister(d.session.id, status, reason, reasonDetail, arrivalTime)
                       }
@@ -981,6 +1061,7 @@ function DetailPanel({
   canSelfRegister,
   userId,
   policy,
+  autoOpenSelfForm = false,
   onSelfRegister,
   onVoluntaryToggle,
   onVoluntaryUpdateTime,
@@ -995,6 +1076,8 @@ function DetailPanel({
   canSelfRegister: boolean
   userId: string | null
   policy: RegistrationPolicy | null
+  // 未提出の帯の［登録する］から来たとき、出欠の入力欄を開いた状態で表示する（未登録で登録期間中のときだけ）
+  autoOpenSelfForm?: boolean
   onSelfRegister: (status: AttendanceStatus, reason: AbsenceReason | null, detail: string, arrivalTime: string | null) => Promise<string | null>
   onVoluntaryToggle: (attending: boolean, arrivalTime?: string | null) => Promise<void>
   onVoluntaryUpdateTime: (arrivalTime: string | null) => Promise<void>
@@ -1049,7 +1132,11 @@ function DetailPanel({
   const [attendanceExpanded,      setAttendanceExpanded]      = useState(false)
 
   // 自己登録フォーム（部員向け）
-  const [selfFormOpen,    setSelfFormOpen]    = useState(false)
+  const [selfFormOpen,    setSelfFormOpen]    = useState(() =>
+    autoOpenSelfForm && canSelfRegister && !!userId && !!policy && !detail.session.is_cancelled &&
+    !detail.attendance.some(a => a.user_id === userId) &&
+    getSessionRegistrationState(new Date(), detail.session.session_date, policy).isOpen
+  )
   const [selfStatus,      setSelfStatus]      = useState<AttendanceStatus | null>(null)
   const [selfReason,      setSelfReason]      = useState<AbsenceReason | null>(null)
   const [selfDetail,      setSelfDetail]      = useState('')
