@@ -16,6 +16,7 @@ export interface Card {
   source:       CardSource
   session_id:   string | null
   period_month: string         // 対象月の月初日（YYYY-MM-01）
+  period_week:  string | null  // 未提出のイエローの週の月曜（YYYY-MM-DD）。未提出は週に1枚（ほかのカードは null）
   seq:          number | null
   reason:       string | null
   range_from:   string | null
@@ -27,7 +28,7 @@ export interface Card {
 }
 
 export const CARD_SELECT =
-  'id, user_id, color, source, session_id, period_month, seq, reason, range_from, range_to, created_by, created_at, resolved_at, resolved_by'
+  'id, user_id, color, source, session_id, period_month, period_week, seq, reason, range_from, range_to, created_by, created_at, resolved_at, resolved_by'
 
 export const CARD_SOURCE_LABELS: Record<CardSource, string> = {
   no_show:      '無断キャンセル',
