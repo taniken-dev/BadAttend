@@ -2,6 +2,8 @@ import { NextResponse } from 'next/server'
 import type { NextRequest } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
 import { notifyAdminError } from '@/lib/alert'
+import { groupNoticeEnabled, groupNoticeKind } from '@/lib/notification-settings'
+import { loadNotificationSettings } from '@/lib/notification-settings-load'
 
 const REASON_LABELS: Record<string, string> = {
   practice: '別練習・大会',
@@ -92,6 +94,12 @@ export async function POST(request: NextRequest) {
   } else {
     text = `【出欠通知】\n${name}が${dateLabel}の${sessionLabel}を当日欠席します。`
     if (reasonStr) text += `\n理由：${reasonStr}`
+  }
+
+  // 管理者が設定画面でこの種類の通知を切っていれば送らない（#59）
+  const settings = await loadNotificationSettings(supabase)
+  if (!groupNoticeEnabled(settings, groupNoticeKind(status, !!isAdvance))) {
+    return NextResponse.json({ ok: true, skipped: 'disabled' })
   }
 
   const groupId = process.env.LINE_GROUP_ID
