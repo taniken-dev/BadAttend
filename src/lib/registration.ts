@@ -324,3 +324,75 @@ export function buildDeadlineNotice({ kind, sessions, closesAt, includeNames }: 
   }
   return lines.join('\n')
 }
+
+// ── 未提出の催促（#58） ────────────────────────────────────
+
+export type PendingSessionInput = {
+  id:           string
+  session_date: string
+  is_cancelled: boolean
+  is_camp:      boolean
+  is_bukai:     boolean
+  is_voluntary: boolean
+}
+
+export type PendingReminder = {
+  dates:         string[]  // 未提出の練習日（YYYY-MM-DD、古い順。同じ日に通常練習が2つあっても1つ）
+  closesAt:      Date      // その提出期間の締切（この時刻ちょうど以降は締切後）
+  daysLeft:      number    // 締切の日（JST）まであと何日。0 なら今日が締切
+  isDeadlineDay: boolean
+}
+
+/** 締切の日（JST。closesAt の1分前の日付） */
+export function deadlineDateOf(closesAt: Date): string {
+  return toJstDateStr(new Date(closesAt.getTime() - 60 * 1000))
+}
+
+/** 提出期間が開いていて、本人がまだ出していない通常練習
+ *
+ * - 対象は通常練習だけ（合宿・部会・自主練・休止は対象外。部会は登録期間が無く、いつでも登録できるため）
+ * - 入部日より前の練習は対象外
+ * - 旧ルール（当日も登録できる）の練習は対象外
+ * - 締切の違う提出期間が同時に開いていることは普通ないが、あれば締切の早い方だけを返す
+ * - 無ければ null
+ */
+export function findPendingSubmissions(
+  now: Date,
+  sessions: PendingSessionInput[],
+  submittedSessionIds: Iterable<string>,
+  policy: RegistrationPolicy,
+  joinedAt: string | null,
+): PendingReminder | null {
+  const submitted = new Set(submittedSessionIds)
+  let closesAt: Date | null = null
+  let dates: string[] = []
+  for (const s of sessions) {
+    if (s.is_cancelled || s.is_camp || s.is_bukai || s.is_voluntary) continue
+    if (submitted.has(s.id)) continue
+    if (joinedAt && s.session_date < joinedAt) continue
+    const st = getSessionRegistrationState(now, s.session_date, policy)
+    if (st.mode === 'legacy' || !st.isOpen) continue
+    if (!closesAt || st.closesAt.getTime() < closesAt.getTime()) {
+      closesAt = st.closesAt
+      dates = [s.session_date]
+    } else if (st.closesAt.getTime() === closesAt.getTime()) {
+      dates.push(s.session_date)
+    }
+  }
+  if (!closesAt) return null
+  const unique = [...new Set(dates)].sort()
+  const daysLeft = toDayNumber(deadlineDateOf(closesAt)) - toDayNumber(toJstDateStr(now))
+  return { dates: unique, closesAt, daysLeft, isDeadlineDay: daysLeft === 0 }
+}
+
+/** 練習日の並び（同じ月は日付だけ）。例：12/16（水）・17（木）・18（金）・1/6（水） */
+export function formatDateList(dates: string[]): string {
+  let prevMonth = ''
+  return dates.map(d => {
+    const month = d.slice(0, 7)
+    const label = formatDateLabel(d)
+    const out = month === prevMonth ? label.replace(/^\d+\//, '') : label
+    prevMonth = month
+    return out
+  }).join('・')
+}
