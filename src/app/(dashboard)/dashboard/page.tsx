@@ -25,6 +25,8 @@ import { HideFor } from '@/components/ui/RoleGate'
 import { getSessionUser, getMyProfile } from '@/lib/supabase/session'
 import { getTaiikukaiUrl } from '@/lib/taiikukai'
 import { summarizeCards, type Card } from '@/lib/cards'
+import { loadPendingData, pendingFrom } from '@/lib/pending-load'
+import PendingBanner from '@/components/PendingBanner'
 
 export default async function DashboardPage() {
   const supabase = await createClient()
@@ -51,6 +53,7 @@ export default async function DashboardPage() {
     { data: deadlineData },
     { data: scrapeStatus },
     { data: myCards },
+    pendingData,
   ] = await Promise.all([
     // 全部員ランキング
     supabase.from('v_selection_scores').select('*').order('attendance_rate', { ascending: false }),
@@ -88,7 +91,10 @@ export default async function DashboardPage() {
     isCoach
       ? Promise.resolve({ data: null })
       : supabase.from('cards').select('color, period_month, resolved_at').eq('user_id', user.id).is('resolved_at', null),
+    // 未提出の催促（提出期間中に出していない通常練習。coach は不要）
+    isCoach ? Promise.resolve(null) : loadPendingData(supabase, user.id),
   ])
+  const pending = pendingData ? pendingFrom(pendingData, profile?.joined_at ?? null) : null
   // 今の枚数だけを見せる（何枚でレッドかは出さない）
   const myCardSummary = summarizeCards((myCards ?? []) as Pick<Card, 'color' | 'period_month' | 'resolved_at'>[], today)
 
@@ -182,6 +188,9 @@ export default async function DashboardPage() {
 
   return (
     <div className="flex flex-col gap-5">
+
+      {/* 未提出の催促（閉じられない。締切の当日は赤） */}
+      {pending && <PendingBanner reminder={pending} />}
 
       {/* 体育会 提出書類締切（管理者・幹部のみ） */}
       {canSeeDeadlines && (
