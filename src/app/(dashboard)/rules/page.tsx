@@ -240,8 +240,8 @@ export default async function RulesPage() {
           次のときにイエローカードが1枚付きます。
         </p>
         <ul className="flex flex-col gap-2 text-sm" style={{ color: 'var(--gray-700)' }}>
-          <li className="flex gap-2"><span>・</span><span><strong>出席・遅刻で登録したのに、連絡なく来なかった</strong>（無断キャンセル）</span></li>
-          <li className="flex gap-2"><span>・</span><span><strong>連絡なく欠席した</strong>（出欠を提出しないまま休んだ）</span></li>
+          <li className="flex gap-2"><span>・</span><span><strong>出席・遅刻で登録したのに、連絡なく来なかった</strong>（無断キャンセル。練習ごとに1枚）</span></li>
+          <li className="flex gap-2"><span>・</span><span><strong>連絡なく欠席した</strong>（出欠を提出しないまま休んだ。通常の練習・部会。その週に何日休んでも1枚）</span></li>
           <li className="flex gap-2"><span>・</span><span>部会を欠席し、幹部が必要と判断した</span></li>
           <li className="flex gap-2"><span>・</span><span>正当な理由なく係の仕事を繰り返し怠った</span></li>
           <li className="flex gap-2"><span>・</span><span>その他、幹部が理由を示して必要と判断した</span></li>
@@ -250,6 +250,7 @@ export default async function RulesPage() {
           提出して欠席を連絡すれば、イエローにはなりません。
         </div>
         <ul className="flex flex-col gap-2 text-sm" style={{ color: 'var(--gray-700)' }}>
+          <li className="flex gap-2"><span>・</span><span>練習の後、出欠を出していなかった人は自動で「無連絡欠席」になります</span></li>
           <li className="flex gap-2"><span>・</span><span>イエローは月が変わると消えます</span></li>
           <li className="flex gap-2"><span>・</span><span>同じ月にイエローが一定数に達したときや、正当な理由なく長期間練習に参加しないとき、事前の相談なく部費の滞納が1か月以上続いたときなどは、レッドカードになります（部則のとおり）</span></li>
           <li className="flex gap-2"><span>・</span><span>レッドカードの人とは幹部が面談し、事情や改善の意思を確認します</span></li>
