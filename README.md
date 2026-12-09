@@ -24,9 +24,9 @@
 
 ### イエロー・レッドカード
 - **イエロー:** 通常練習・部会の実績が「無連絡欠席」になると自動で付く。出席/遅刻で登録して来なかった（無断キャンセル）は練習ごとに1枚、未提出のまま休んだ日がある週はその週に1枚（同じ週に何日休んでも1枚。`cards.period_week`）。マネージャーが実績を直せば数え直す。部会を欠席で出したなど幹部が判断したものは、manager/adminが理由を書いて手動で付ける（実績確定画面の各行・メンバー画面）。合宿・自主練・休止、入部日・適用開始日（2026-12-09）より前は自動では付かない。条件は部則の文言に合わせる
-- **レッド:** 準備中（#52）。条件にあたる人をアプリが「候補」として出し、adminが確定・見送りを決める作りにする。それまではしきい値を未設定（NULL）にしておき、レッドは出ない
+- **レッド:** 自動のレッドは「候補」として付き、adminが確定・見送りを決める（#52）。候補と見送りはadminにだけ見え、確定すると本人・manager・coachにも見える。きっかけは2つ。同じ月のイエローがしきい値に届いたとき（`yellow_per_red`）と、通常練習の連続欠席がしきい値に届いたとき（`streak_per_red`、#24）。連続欠席は実績が確定した通常練習だけを数え（連絡のある欠席も数える）、出席・遅刻で0に戻る。休止・合宿・部会・自主練と記録の無い練習は飛ばす。実績が直されて条件を満たさなくなったら候補は消えるが、確定・見送りは残る。部費の滞納など自動で付かない理由は、adminが理由を書いて手動で付ける（付けた時点で確定）。しきい値が未設定（NULL）のきっかけでは候補は出ない
 - **しきい値は公開しない:** しきい値と適用開始日はDBの `card_policy`（adminのみ読める）にだけ置き、コード・テスト・マニュアル・migration には書かない（値は管理者がSQL Editorで入れる）。判定はDBのトリガーが行い、部員の画面にしきい値を送らない
-- **表示:** 部員はホームで自分の今月のイエローとレッドの枚数だけを見られる。メンバー画面は開いたときにレッドのある部員、今月のイエローのある部員の順に上に並び（「並び替え」のチップで役職・学年・名前の順にも変えられる）、枚数を押すと内訳（理由・対象の練習日）のポップアップが出る（manager/admin/coachは全員分、部員は自分の分だけ）
+- **表示:** 部員はホームで自分の今月のイエローと確定したレッドの枚数だけを見られる。adminのメンバー画面の一番上に「確認待ちのレッド」が出て、その場で確定・見送りできる。manager/adminには、今続いている連続欠席の回数（2回から）が各部員の行に出る（RPC `current_absence_streaks`）。メンバー画面は開いたときに確定したレッドのある部員、確認待ちのレッドのある部員（adminだけ）、今月のイエローのある部員の順に上に並び（「並び替え」のチップで役職・学年・名前の順にも変えられる）、枚数を押すと内訳（理由・対象の練習日）のポップアップが出る（manager/admin/coachは全員分、部員は自分の分だけ）
 
 ### セッションの種類
 - **通常練習:** 出欠連絡・実績確定・スコア算出の対象
@@ -153,5 +153,5 @@
 
 ## 開発メモ
 - 登録期間の計算はアプリ（`src/lib/registration.ts`）とDB（`registration_window_calc` / `registration_self_check`）の両方にある。ケース表は `tests/registration-cases.mjs` に1か所だけ置き、`npm test` でアプリ側を検証する（UTC・JST・米国時間の3タイムゾーン）。`node scripts/check-registration-window.mjs` は同じケースでDB関数を確かめるSQLを出力する
-- イエロー・レッドカードの付与と数え直しはDB（`cards_on_attendance` などのトリガー、`add_manual_yellow` / `resolve_card` のRPC）にあり、`BadAttend-db/check_cards.sql` で確かめる。アプリ（`src/lib/cards.ts`）は表示だけで、`tests/cards.test.mjs` で確かめる
+- イエロー・レッドカードの付与と数え直しはDB（`cards_on_attendance` などのトリガー、`add_manual_yellow` / `add_manual_red` / `decide_red` / `resolve_card` のRPC）にあり、`BadAttend-db/check_cards.sql` と `check_red_candidates.sql` で確かめる。アプリ（`src/lib/cards.ts`）は表示だけで、`tests/cards.test.mjs` で確かめる
 - 当日の連絡締切はアプリ（`registration.ts` の `absenceDeadline` / `tardyDeadline`）とDB（`enforce_same_day_deadline`）の両方にある。DB側は `BadAttend-db/check_same_day_deadline.sql` で確かめる
