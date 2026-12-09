@@ -88,11 +88,6 @@ export function groupCardsByUser<T extends Pick<Card, 'user_id'>>(cards: T[]): M
   return map
 }
 
-/** 解除されていないレッドを持つ人を先頭にする（それ以外の順番は変えない） */
-export function sortRedFirst<T extends { id: string }>(list: T[], hasRed: (id: string) => boolean): T[] {
-  return [...list.filter(m => hasRed(m.id)), ...list.filter(m => !hasRed(m.id))]
-}
-
 /** レッドの内訳に出すイエロー（そのレッドの月のイエロー。取り消したものは除く）。古い順 */
 export function yellowsBehindRed<T extends Pick<Card, 'color' | 'period_month' | 'resolved_at' | 'created_at'>>(
   red: Pick<Card, 'source' | 'period_month'>,
