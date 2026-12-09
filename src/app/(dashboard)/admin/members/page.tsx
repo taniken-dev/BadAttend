@@ -13,13 +13,6 @@ export interface OrphanUser {
   full_name: string
 }
 
-// カードの設定（admin だけが読める。しきい値はコードに書かず、DB の値をそのまま表示する）
-export interface CardPolicy {
-  start_date:     string | null
-  yellow_per_red: number | null
-  streak_per_red: number | null
-}
-
 export default async function AdminMembersPage() {
   const supabase = await createClient()
   const user = await getSessionUser()
@@ -46,12 +39,8 @@ export default async function AdminMembersPage() {
     : { data: [] }
 
   // イエロー・レッドカード（RLS で、部員は自分の分だけ・manager/admin/coach は全員分が返る）
-  const [{ data: cardData }, { data: policyData }] = await Promise.all([
-    supabase.from('cards').select(CARD_SELECT),
-    isAdmin
-      ? supabase.from('card_policy').select('start_date, yellow_per_red, streak_per_red').maybeSingle<CardPolicy>()
-      : Promise.resolve({ data: null }),
-  ])
+  // （カードの設定は管理者の設定画面 /admin/settings に移した）
+  const { data: cardData } = await supabase.from('cards').select(CARD_SELECT)
   const cards = (cardData ?? []) as Card[]
 
   // 内訳に出す練習日
@@ -71,7 +60,6 @@ export default async function AdminMembersPage() {
       cards={cards}
       sessionDates={sessionDates}
       today={toJstDateStr(new Date())}
-      cardPolicy={policyData}
     />
   )
 }

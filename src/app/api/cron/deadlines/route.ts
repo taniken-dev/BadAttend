@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server'
 import type { NextRequest } from 'next/server'
 import { createAdminClient } from '@/lib/supabase/admin'
+import { loadNotificationSettings } from '@/lib/notification-settings-load'
 import { fetchTaiikukaiDeadlines, getTaiikukaiUrl } from '@/lib/taiikukai'
 import type { DocumentDeadline } from '@/lib/types'
 import { notifyAdminError } from '@/lib/alert'
@@ -177,8 +178,11 @@ export async function GET(request: NextRequest) {
     .map(d => ({ ...d, daysLeft: daysUntilJst(d.deadline_at, now) }))
     .filter(d => REMIND_DAYS.includes(d.daysLeft))
 
+  // 管理者が設定画面で書類の締切通知を切っていれば、リマインドだけ送らない（#59）。
+  // 取り込みに失敗したとき・0件のときの通知（上の ①・③）は止めない
+  const settings = await loadNotificationSettings(admin)
   let reminded = 0
-  if (dueSoon.length > 0) {
+  if (dueSoon.length > 0 && settings.line_document_deadlines) {
     // 締切日時ごとにまとめて1通で送る
     const groups = new Map<string, { daysLeft: number; names: string[] }>()
     for (const d of dueSoon) {
@@ -199,5 +203,6 @@ export async function GET(request: NextRequest) {
     deactivated,
     dueSoon: dueSoon.length,
     reminded,
+    remindersEnabled: settings.line_document_deadlines,
   })
 }

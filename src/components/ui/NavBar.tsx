@@ -21,6 +21,7 @@ import {
   Send,
   CheckCircle2,
   Settings,
+  SlidersHorizontal,
   BookOpen,
   TrendingUp,
 } from 'lucide-react'
@@ -167,6 +168,11 @@ export default function NavBar() {
               icon={<Inbox size={17} />} label="【管理者】届いた意見を確認"
               color="#8a5d22" bg="#fdecc8"
             />
+            <MenuItem
+              href="/admin/settings" onClick={() => setShowGear(false)}
+              icon={<SlidersHorizontal size={17} />} label="【管理者】設定"
+              color="var(--gray-700)" bg="var(--gray-100)"
+            />
             <Divider />
           </>
         )}
@@ -214,6 +220,11 @@ export default function NavBar() {
               href="/admin/suggestions" onClick={() => setShowMore(false)}
               icon={<Inbox size={17} />} label="【管理者】届いた意見を確認"
               color="#8a5d22" bg="#fdecc8"
+            />
+            <MenuItem
+              href="/admin/settings" onClick={() => setShowMore(false)}
+              icon={<SlidersHorizontal size={17} />} label="【管理者】設定"
+              color="var(--gray-700)" bg="var(--gray-100)"
             />
           </>
         )}

@@ -27,6 +27,13 @@ export interface Card {
   resolved_by:  string | null
 }
 
+// カードの設定（admin だけが読める。しきい値はコードに書かず、DB の値をそのまま表示する）
+export interface CardPolicy {
+  start_date:     string | null
+  yellow_per_red: number | null
+  streak_per_red: number | null
+}
+
 export const CARD_SELECT =
   'id, user_id, color, source, session_id, period_month, period_week, seq, reason, range_from, range_to, created_by, created_at, resolved_at, resolved_by'
 

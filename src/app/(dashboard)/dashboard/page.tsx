@@ -27,6 +27,7 @@ import { getTaiikukaiUrl } from '@/lib/taiikukai'
 import { summarizeCards, type Card } from '@/lib/cards'
 import { loadPendingData, pendingFrom } from '@/lib/pending-load'
 import PendingBanner from '@/components/PendingBanner'
+import { loadNotificationSettings } from '@/lib/notification-settings-load'
 
 export default async function DashboardPage() {
   const supabase = await createClient()
@@ -54,6 +55,7 @@ export default async function DashboardPage() {
     { data: scrapeStatus },
     { data: myCards },
     pendingData,
+    notifySettings,
   ] = await Promise.all([
     // 全部員ランキング
     supabase.from('v_selection_scores').select('*').order('attendance_rate', { ascending: false }),
@@ -93,8 +95,12 @@ export default async function DashboardPage() {
       : supabase.from('cards').select('color, period_month, resolved_at').eq('user_id', user.id).is('resolved_at', null),
     // 未提出の催促（提出期間中に出していない通常練習。coach は不要）
     isCoach ? Promise.resolve(null) : loadPendingData(supabase, user.id),
+    // 通知のオン・オフ（管理者が設定画面で帯を切っていれば出さない）
+    loadNotificationSettings(supabase),
   ])
-  const pending = pendingData ? pendingFrom(pendingData, profile?.joined_at ?? null) : null
+  const pending = pendingData && notifySettings.reminder_banner
+    ? pendingFrom(pendingData, profile?.joined_at ?? null)
+    : null
   // 今の枚数だけを見せる（何枚でレッドかは出さない）
   const myCardSummary = summarizeCards((myCards ?? []) as Pick<Card, 'color' | 'period_month' | 'resolved_at'>[], today)
 
