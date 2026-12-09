@@ -12,7 +12,6 @@ import {
   formatMonthLabel,
   summarizeCards,
   groupCardsByUser,
-  sortRedFirst,
   yellowsBehindRed,
 } from '../src/lib/cards.ts'
 
@@ -77,21 +76,6 @@ describe('groupCardsByUser', () => {
     assert.equal(g.get('a').length, 2)
     assert.equal(g.get('b').length, 1)
     assert.equal(g.get('c'), undefined)
-  })
-})
-
-describe('sortRedFirst', () => {
-  const list = [{ id: 'a' }, { id: 'b' }, { id: 'c' }, { id: 'd' }]
-  it('レッドの人を先頭にし、それ以外の順番は変えない', () => {
-    const red = new Set(['c', 'a'])
-    assert.deepEqual(sortRedFirst(list, id => red.has(id)).map(m => m.id), ['a', 'c', 'b', 'd'])
-  })
-  it('レッドがいなければ元の順', () => {
-    assert.deepEqual(sortRedFirst(list, () => false).map(m => m.id), ['a', 'b', 'c', 'd'])
-  })
-  it('元の配列は変えない', () => {
-    sortRedFirst(list, id => id === 'd')
-    assert.deepEqual(list.map(m => m.id), ['a', 'b', 'c', 'd'])
   })
 })
 

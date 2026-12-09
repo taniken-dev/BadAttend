@@ -23,7 +23,15 @@ import { formatJst, getSkillRankLabel } from '@/lib/utils'
 import { useViewRole } from '@/contexts/ViewRoleContext'
 import type { OrphanUser } from './page'
 import MemberCards from '@/components/cards/MemberCards'
-import { groupCardsByUser, isActive, sortRedFirst, type Card } from '@/lib/cards'
+import { groupCardsByUser, summarizeCards, type Card } from '@/lib/cards'
+import SortChips from '@/components/SortChips'
+import {
+  DEFAULT_MEMBER_SORT,
+  MEMBER_SORT_OPTIONS,
+  sortMembersByKeys,
+  toggleSortKey,
+  type MemberSortKey,
+} from '@/lib/member-sort'
 
 const SKILL_RANK_OPTIONS: { value: SkillRank; label: string }[] = [
   { value: 1, label: '1 — E級' },
@@ -76,6 +84,7 @@ export default function MembersManager({
   const [saving, setSaving]           = useState(false)
   const [searchQuery, setSearchQuery] = useState('')
   const [showRetired, setShowRetired] = useState(false)
+  const [sortKeys, setSortKeys]       = useState<MemberSortKey[]>(DEFAULT_MEMBER_SORT)
   // 押した値を先に画面へ出し、router.refresh() が終わるまで行を処理中にする
   const [isPending, startTransition]  = useTransition()
   const [pendingIds, setPendingIds]   = useState<Set<string>>(new Set())
@@ -98,11 +107,12 @@ export default function MembersManager({
   }
   const pending  = useMemo(() => optimisticMembers.filter(m => !m.is_approved && m.is_active !== false), [optimisticMembers])
   const cardsByUser = useMemo(() => groupCardsByUser(cards), [cards])
-  // レッドのある部員を自動で一番上にする（消すと元の順に戻る）
-  const approved = useMemo(() => sortRedFirst(
-    [...optimisticMembers.filter(m => m.is_approved && m.is_active !== false)].sort(sortByRoleGradeName),
-    id => (cardsByUser.get(id) ?? []).some(c => c.color === 'red' && isActive(c)),
-  ), [optimisticMembers, cardsByUser])
+  // 並び替えのチップで選んだ順に並べる。開いたときは「カード」（レッド → 今月のイエロー → それ以外）
+  const approved = useMemo(() => sortMembersByKeys(
+    optimisticMembers.filter(m => m.is_approved && m.is_active !== false),
+    sortKeys,
+    id => summarizeCards(cardsByUser.get(id) ?? [], today),
+  ), [optimisticMembers, cardsByUser, sortKeys, today])
   const retired  = useMemo(() => [...optimisticMembers.filter(m => m.is_active === false)].sort(sortByRoleGradeName), [optimisticMembers])
   const filteredApproved = useMemo(() => {
     const q = searchQuery.trim().toLowerCase()
@@ -384,7 +394,7 @@ export default function MembersManager({
         </div>
 
         {/* 検索バー */}
-        <div className="relative mb-4">
+        <div className="relative mb-3">
           <Search size={15} className="absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" style={{ color: 'var(--gray-400)' }} />
           <input
             type="text"
@@ -404,6 +414,13 @@ export default function MembersManager({
             </button>
           )}
         </div>
+
+        {approved.length > 1 && (
+          <div className="mb-4">
+            <SortChips options={MEMBER_SORT_OPTIONS} selected={sortKeys}
+              onToggle={key => setSortKeys(prev => toggleSortKey(prev, key))} />
+          </div>
+        )}
 
         {approved.length === 0 ? (
           <div className="flex flex-col items-center gap-2 py-8">
