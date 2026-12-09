@@ -47,8 +47,8 @@ LLM が作る SQL は信用しない。プロンプトインジェクション�
      - **`reason_detail`（理由の記述）は #27 で、本人と manager/admin/coach だけが読めるようにした（列の権限を外し、`get_reason_details` で読む）。** 病名などが入るので、ai ビューに出すかはユーザーに確認する
      - `is_emergency` は出さない。値を入れるのはポイント計算のトリガー（本番に残っている）が「開始1時間前以降の欠席」を INSERT したときだけで、true の行はほとんどない。当日欠席は `status` / `result_status` の `absent_emergency` で判定する。
    - `ai.warning_flags`：`user_id, flag_type, severity, started_at, resolved_at`（`note` は出さない）
-   - **イエロー・レッドカード（#23 で追加）**：`ai.cards`：`cards` の `user_id, color, source, session_id, period_month, seq, created_at, resolved_at`（手動イエローの `reason` は出すか判断する）
-     - `color`：`yellow` / `red`。`source`：`no_show`（無断キャンセル）・`unsubmitted`（未提出のまま欠席）・`manual`（幹部の判断）・`yellow_limit`（同じ月のイエローの累積でレッド）・`streak`（連続欠席でレッド、#24）
+   - **イエロー・レッドカード（#23 で追加）**：`ai.cards`：`cards` の `user_id, color, source, session_id, period_month, period_week, seq, created_at, resolved_at`（手動イエローの `reason` は出すか判断する）
+     - `color`：`yellow` / `red`。`source`：`no_show`（無断キャンセル）・`unsubmitted`（未提出のまま欠席。週ごとに1枚で、`period_week` がその週の月曜）・`manual`（幹部の判断）・`yellow_limit`（同じ月のイエローの累積でレッド）・`streak`（連続欠席でレッド、#24）
      - `resolved_at` が入っている行は、解除・取り消し済み（数えない）。イエローは `period_month`（月初日）ごとに数える
      - **`card_policy`（しきい値と適用開始日）は出さない。** 部員に基準を知られないため。LLM のスキーマ説明にもしきい値の数字を書かない
    - 既存の集計ビュー `v_selection_scores` と `v_monthly_kpi` の「ai 版」を用意するかどうかは、自分で判断する。すでに業務ルールが組み込まれているので、使えれば LLM の間違いが減る。

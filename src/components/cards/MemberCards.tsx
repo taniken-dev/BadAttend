@@ -87,6 +87,8 @@ export default function MemberCards({
 }
 
 function cardDateLabel(c: Card, sessionDates: Record<string, string>): string {
+  // 未提出は週に1枚なので、週で見せる（例：12/14（月）からの週）
+  if (c.source === 'unsubmitted' && c.period_week) return `${formatDateLabel(c.period_week)}からの週`
   const d = c.session_id ? sessionDates[c.session_id] : null
   return d ? `${formatDateLabel(d)}の練習` : formatJst(c.created_at, { month: 'numeric', day: 'numeric' }) + 'に付与'
 }

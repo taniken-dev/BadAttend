@@ -23,6 +23,7 @@ const card = (over) => ({
   source: 'no_show',
   session_id: null,
   period_month: '2026-11-01',
+  period_week: null,
   seq: null,
   reason: null,
   range_from: null,

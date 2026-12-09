@@ -4,7 +4,7 @@ import { useState, useEffect, useCallback } from 'react'
 import { createClient } from '@/lib/supabase/client'
 import {
   ChevronLeft, ChevronRight, ChevronDown, ChevronUp, MapPin, Clock, Users,
-  CheckCircle2, ClipboardCheck, AlertCircle, RotateCcw, Megaphone, Copy,
+  CheckCircle2, AlertCircle, RotateCcw, Megaphone, Copy,
   Pencil, CalendarCheck, UserCheck, UserX,
   BookOpen, HeartPulse, User, HelpCircle, Dumbbell,
   ExternalLink, Search, X, LayoutGrid,
@@ -19,7 +19,6 @@ import {
   type NoticeSession, type RegistrationPolicy,
 } from '@/lib/registration'
 import type { PracticeSession, AttendanceStatus, AbsenceReason, GoogleCalendarEvent } from '@/lib/types'
-import { mergeConfirmedRows, type ConfirmedRow } from '@/lib/bulk-confirm'
 import { CARD_SELECT, type Card } from '@/lib/cards'
 import SessionYellow from '@/components/cards/SessionYellow'
 
@@ -131,7 +130,7 @@ const SELF_STATUS_LABELS: Partial<Record<AttendanceStatus, string>> = {
   tardy:             '遅刻',
   absent_normal:     '欠席',
   absent_emergency:  '当日欠席',
-  absent_unreported: '無断欠席',
+  absent_unreported: '無連絡欠席',
 }
 
 const RESULT_STATUS_OPTIONS: { value: AttendanceStatus; label: string; color: string }[] = [
@@ -356,7 +355,10 @@ export default function CalendarView() {
     }))
   }, [userId])
 
-  // ── 実績ステータスを1件更新 ─────────────────────────────
+  // ── 実績ステータスを1件確定・選び直す ─────────────────────
+  // 通常練習・部会は、練習の終了後に DB（pg_cron の auto_confirm_ended_sessions）が残りを自動で確定する。
+  // ここでは選んだ人の実績だけを入れ、練習全体を「確定済み」にするのは自動の確定がない合宿だけにする。
+  // 押した直後に画面を変え、失敗したら元に戻してエラーを出す
   const handleUpdateResultStatus = useCallback(async (
     recordId: string,
     newStatus: AttendanceStatus,
@@ -365,15 +367,28 @@ export default function CalendarView() {
     if (!userId) return
     const detail = details.find(d => d.session.id === sessionId)
     if (!detail) return
+    const markSessionConfirmed = detail.session.is_camp && !detail.session.is_results_confirmed
+
+    updateDetail(sessionId, prev => ({
+      ...prev,
+      session: markSessionConfirmed ? { ...prev.session, is_results_confirmed: true } : prev.session,
+      attendance: prev.attendance.map(a =>
+        a.id === recordId ? { ...a, result_status: newStatus } : a
+      ),
+    }))
+
     const { error } = await supabase
       .from('attendance_records')
       .update({ result_status: newStatus, verified_by: userId })
       .eq('id', recordId)
-    if (error) return
+    if (error) {
+      updateDetail(sessionId, () => detail)
+      alert(`実績を確定できませんでした：${error.message}`)
+      return
+    }
 
-    // セッションが未確定なら is_results_confirmed を DB でも true にする
-    if (!detail.session.is_results_confirmed) {
-      await supabase
+    if (markSessionConfirmed) {
+      const { error: sessionError } = await supabase
         .from('practice_sessions')
         .update({
           is_results_confirmed: true,
@@ -381,118 +396,14 @@ export default function CalendarView() {
           results_confirmed_by: userId,
         })
         .eq('id', detail.session.id)
-    }
-
-    // detail を楽観的に更新
-    updateDetail(sessionId, prev => ({
-      ...prev,
-      session: { ...prev.session, is_results_confirmed: true },
-      attendance: prev.attendance.map(a =>
-        a.id === recordId ? { ...a, result_status: newStatus } : a
-      ),
-    }))
-    if (!detail.session.is_results_confirmed) {
+      if (sessionError) {
+        updateDetail(sessionId, prev => ({ ...prev, session: detail.session }))
+        alert(`合宿を確定済みにできませんでした（実績は保存されています）：${sessionError.message}`)
+        return
+      }
       patchSession(detail.session.session_date, sessionId, { is_results_confirmed: true })
     }
   }, [userId, details])
-
-  // ── セッション全員の実績を一括確定（通常練習の未提出者は無連絡欠席にする） ──
-  // DB の confirm_session_results が1トランザクションで行う（#31）。失敗したら何も確定されない。
-  // 押した直後に画面を確定済みにし、失敗したら元に戻してエラーを出す
-  const handleBulkConfirm = useCallback(async (sessionId: string) => {
-    const detail = details.find(d => d.session.id === sessionId)
-    if (!detail || !userId) return
-    const sessionDate = detail.session.session_date
-    const wasConfirmed = detail.session.is_results_confirmed
-
-    // 未提出者を無連絡欠席にするのは通常練習だけ。すでに行がある人は DB 側で上書きしない
-    const unsubmittedIds = isPlainPractice(detail.session) ? detail.unsubmitted.map(p => p.id) : []
-
-    updateDetail(sessionId, prev => ({
-      ...prev,
-      session: { ...prev.session, is_results_confirmed: true },
-      attendance: prev.attendance.map(a => a.result_status ? a : { ...a, result_status: a.status }),
-    }))
-    patchSession(sessionDate, sessionId, { is_results_confirmed: true })
-
-    const { data, error } = await supabase.rpc('confirm_session_results', {
-      p_session:     sessionId,
-      p_unsubmitted: unsubmittedIds,
-    })
-    if (error) {
-      updateDetail(sessionId, () => detail)
-      patchSession(sessionDate, sessionId, { is_results_confirmed: wasConfirmed })
-      alert(`一括確定に失敗しました（何も確定されていません）：${error.message}`)
-      return
-    }
-
-    const merged = mergeConfirmedRows(detail.attendance, detail.unsubmitted, (data ?? []) as ConfirmedRow[])
-    updateDetail(sessionId, prev => ({
-      ...prev,
-      session: { ...prev.session, is_results_confirmed: true },
-      attendance: [...merged.attendance, ...merged.created],
-      unsubmitted: merged.unsubmitted,
-    }))
-  }, [details, userId])
-
-  // ── 個別実績を未確定に戻す ──────────────────────────────────
-  const handleClearResultStatus = useCallback(async (
-    recordId: string,
-    sessionId: string,
-  ) => {
-    const detail = details.find(d => d.session.id === sessionId)
-    if (!detail) return
-    const { error } = await supabase
-      .from('attendance_records')
-      .update({ result_status: null, verified_by: null })
-      .eq('id', recordId)
-    if (error) return
-
-    const updatedAttendance = detail.attendance.map(a =>
-      a.id === recordId ? { ...a, result_status: null } : a
-    )
-    const allCleared = updatedAttendance.every(a => !a.result_status)
-
-    if (allCleared) {
-      await supabase
-        .from('practice_sessions')
-        .update({ is_results_confirmed: false, results_confirmed_at: null })
-        .eq('id', sessionId)
-    }
-
-    updateDetail(sessionId, prev => ({
-      ...prev,
-      session: allCleared ? { ...prev.session, is_results_confirmed: false } : prev.session,
-      attendance: updatedAttendance,
-    }))
-    if (allCleared) {
-      patchSession(detail.session.session_date, sessionId, { is_results_confirmed: false })
-    }
-  }, [details])
-
-  // ── セッション全員の実績を未確定に戻す ──────────────────────
-  // DB の revert_session_results が1トランザクションで行う（#31）。失敗したら何も変わらない。
-  // 押した直後に画面を未確定にし、失敗したら元に戻してエラーを出す
-  const handleRevertAll = useCallback(async (sessionId: string) => {
-    const detail = details.find(d => d.session.id === sessionId)
-    if (!detail) return
-    const sessionDate = detail.session.session_date
-    const wasConfirmed = detail.session.is_results_confirmed
-
-    updateDetail(sessionId, prev => ({
-      ...prev,
-      session: { ...prev.session, is_results_confirmed: false },
-      attendance: prev.attendance.map(a => ({ ...a, result_status: null })),
-    }))
-    patchSession(sessionDate, sessionId, { is_results_confirmed: false })
-
-    const { error } = await supabase.rpc('revert_session_results', { p_session: sessionId })
-    if (error) {
-      updateDetail(sessionId, () => detail)
-      patchSession(sessionDate, sessionId, { is_results_confirmed: wasConfirmed })
-      alert(`全員の実績を戻せませんでした（何も変わっていません）：${error.message}`)
-    }
-  }, [details])
 
   // ── 練習休止のトグル ─────────────────────────────────────
   const handleToggleCancelled = useCallback(async (
@@ -989,11 +900,6 @@ export default function CalendarView() {
                       onUpdateResultStatus={(id, status) =>
                         handleUpdateResultStatus(id, status, d.session.id)
                       }
-                      onBulkConfirm={() => handleBulkConfirm(d.session.id)}
-                      onClearResultStatus={(id) =>
-                        handleClearResultStatus(id, d.session.id)
-                      }
-                      onRevertAll={() => handleRevertAll(d.session.id)}
                       onRegisterForUnsubmitted={(memberId, status, profile) =>
                         handleRegisterResultForUnsubmitted(
                           memberId, d.session.id, d.session.session_date, status, profile
@@ -1079,9 +985,6 @@ function DetailPanel({
   onVoluntaryToggle,
   onVoluntaryUpdateTime,
   onUpdateResultStatus,
-  onBulkConfirm,
-  onClearResultStatus,
-  onRevertAll,
   onRegisterForUnsubmitted,
   onToggleCancelled,
   onLoadNotice,
@@ -1096,9 +999,6 @@ function DetailPanel({
   onVoluntaryToggle: (attending: boolean, arrivalTime?: string | null) => Promise<void>
   onVoluntaryUpdateTime: (arrivalTime: string | null) => Promise<void>
   onUpdateResultStatus: (id: string, status: AttendanceStatus) => Promise<void>
-  onBulkConfirm: () => Promise<void>
-  onClearResultStatus: (id: string) => Promise<void>
-  onRevertAll: () => Promise<void>
   onRegisterForUnsubmitted: (memberId: string, status: AttendanceStatus, profile: MemberProfile) => Promise<void>
   onToggleCancelled: (cancelled: boolean, reason: string | null) => Promise<void>
   onLoadNotice: () => Promise<WindowNotice | null>
@@ -1134,10 +1034,7 @@ function DetailPanel({
   }
 
   const { session, attendance, unsubmitted, totalApproved } = detail
-  const [confirming,              setConfirming]              = useState(false)
-  const [reverting,               setReverting]               = useState(false)
   const [updatingId,              setUpdatingId]              = useState<string | null>(null)
-  const [clearingId,              setClearingId]              = useState<string | null>(null)
   const [pendingStatus,           setPendingStatus]           = useState<Record<string, AttendanceStatus>>({})
   const [registeringId,           setRegisteringId]           = useState<string | null>(null)
   const [pendingUnsubmitted,      setPendingUnsubmitted]      = useState<Record<string, AttendanceStatus>>({})
@@ -1353,7 +1250,9 @@ function DetailPanel({
     month: 'long', day: 'numeric', weekday: 'short',
   })
 
-  const notYet = totalApproved - attendance.length
+  // 本人が出した人の数（未提出のまま無連絡欠席として記録された人は数えない）
+  const submittedCount = attendance.filter(a => a.status !== 'absent_unreported').length
+  const notYet = totalApproved - submittedCount
 
   const roleOrder: Record<string, number> = { admin: 0, manager: 1, member: 2, coach: 3 }
   const sortMembers = (list: EnrichedAttendance[]) =>
@@ -1368,9 +1267,6 @@ function DetailPanel({
     })
 
   const allMembers = sortByKeys(sortMembers(attendance), sortKeys)
-  const unconfirmedCount = attendance.filter(a => !a.result_status).length
-  // 一括確定で無連絡欠席にする未提出者（通常練習のみ）
-  const autoUnreportedCount = isPlain ? unsubmitted.length : 0
 
   function toggleSort(key: SortKey) {
     setSortKeys(prev =>
@@ -1389,28 +1285,12 @@ function DetailPanel({
     ? allMembers.filter(a => (a.profile.display_name ?? a.profile.full_name).toLowerCase().includes(memberSearchLower))
     : allMembers
 
-  async function handleBulk() {
-    setConfirming(true)
-    await onBulkConfirm()
-    setConfirming(false)
-  }
-
   async function handleConfirmOne(id: string, status: AttendanceStatus) {
     setUpdatingId(id)
     await onUpdateResultStatus(id, status)
     setUpdatingId(null)
-  }
-
-  async function handleClear(id: string) {
-    setClearingId(id)
-    await onClearResultStatus(id)
-    setClearingId(null)
-  }
-
-  async function handleRevert() {
-    setReverting(true)
-    await onRevertAll()
-    setReverting(false)
+    // 確定した値を表示の基準に戻す（失敗したときは元の実績に戻っている）
+    setPendingStatus(prev => { const n = { ...prev }; delete n[id]; return n })
   }
 
   async function handleOpenNotice() {
@@ -1447,31 +1327,14 @@ function DetailPanel({
         </h2>
 
         {/* バッジ行（全ロール共通） */}
-        {(session.is_results_confirmed || reverting || session.is_cancelled) && (
+        {(session.is_results_confirmed || session.is_cancelled) && (
           <div className="flex items-center gap-1.5 flex-wrap">
-            {/* 全解除の処理中は、押した直後に未確定になっても処理中の表示を残す */}
-            {(session.is_results_confirmed || reverting) && (
-              <>
-                <span className="flex items-center gap-1 text-xs px-2 py-0.5 rounded-full font-semibold"
-                  style={{ background: '#dbeddb', color: '#2f5f44' }}>
-                  <CheckCircle2 size={11} />
-                  実績確定済み
-                </span>
-                {isManagerOrAdmin && (
-                  <button
-                    onClick={handleRevert}
-                    disabled={reverting || confirming}
-                    className="flex items-center gap-1 text-xs px-2 py-0.5 rounded-full font-semibold cursor-pointer transition-opacity hover:opacity-70"
-                    style={{ background: 'var(--gray-100)', color: 'var(--gray-500)', border: '1px solid var(--gray-200)' }}
-                    title="全員の実績確定を解除"
-                  >
-                    {reverting
-                      ? <span className="w-2.5 h-2.5 border border-current border-t-transparent rounded-full animate-spin" />
-                      : <RotateCcw size={10} />}
-                    {reverting ? '解除中' : '全解除'}
-                  </button>
-                )}
-              </>
+            {session.is_results_confirmed && (
+              <span className="flex items-center gap-1 text-xs px-2 py-0.5 rounded-full font-semibold"
+                style={{ background: '#dbeddb', color: '#2f5f44' }}>
+                <CheckCircle2 size={11} />
+                実績確定済み
+              </span>
             )}
             {session.is_cancelled && (
               <div className="flex items-center gap-1.5 flex-wrap">
@@ -1596,7 +1459,7 @@ function DetailPanel({
             <Users size={14} className="shrink-0" style={{ color: 'var(--gray-400)' }} />
             <span className="text-sm" style={{ color: 'var(--gray-600)' }}>
               <span className="font-bold" style={{ color: 'var(--gray-900)' }}>
-                {attendance.length}
+                {submittedCount}
               </span>
               /{totalApproved}名 連絡済み
               {notYet > 0 && (
@@ -2091,47 +1954,13 @@ function DetailPanel({
       {/* ここから出欠リスト本体（デフォルト折りたたみ・サマリーバーで開閉） */}
       {attendanceExpanded && <>
 
-      {/* マネージャー/管理者向け：一括確定ボタン（練習開始時刻以降のみ・自主練除く） */}
-      {!session.is_voluntary && isManagerOrAdmin && (attendance.length > 0 || autoUnreportedCount > 0) && !session.is_cancelled && canRegisterResult && (
-        <div className="flex flex-col gap-2 px-3 py-3 rounded-xl"
-          style={{ background: '#edf3ec', border: '1px solid #c6ddc8' }}>
-          <div className="flex items-center gap-2">
-            <ClipboardCheck size={15} style={{ color: '#2f5f44' }} />
-            <span className="text-sm font-semibold" style={{ color: '#2f5f44' }}>
-              実績管理
-            </span>
-            {unconfirmedCount > 0 && (
-              <span className="ml-auto text-xs px-2 py-0.5 rounded-full font-semibold"
-                style={{ background: '#fdecc8', color: '#8a5d22' }}>
-                未確定 {unconfirmedCount}名
-              </span>
-            )}
-          </div>
-          <p className="text-xs" style={{ color: '#2b5240' }}>
-            各メンバーの実績ステータスを個別に変更するか、「一括確定」で予定をそのまま実績として保存できます。
-            {autoUnreportedCount > 0 && '未提出者は無連絡欠席として登録されます（後から個別に変更できます）。'}
-          </p>
-          {/* 確定の処理中は、押した直後に未確定が0になってもボタン（処理中の表示）を残す */}
-          {(confirming || unconfirmedCount > 0 || autoUnreportedCount > 0) && (
-            <button
-              onClick={handleBulk}
-              disabled={confirming || reverting}
-              className="flex items-center justify-center gap-2 py-2 rounded-xl text-sm font-semibold transition-all cursor-pointer active:scale-95 hover:opacity-80"
-              style={{ background: '#448361', color: 'white', opacity: confirming ? 0.7 : 1 }}
-            >
-              {confirming ? (
-                <span className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin" />
-              ) : (
-                <CheckCircle2 size={14} />
-              )}
-              {confirming
-                ? '確定中...'
-                : autoUnreportedCount > 0
-                ? `一括確定（予定${unconfirmedCount}名／未提出${autoUnreportedCount}名は無連絡欠席）`
-                : `予定をそのまま実績として一括確定（${unconfirmedCount}名）`}
-            </button>
-          )}
-        </div>
+      {/* マネージャー/管理者向け：実績の確定のしかた（一括確定のボタンは無い。通常練習・部会は練習の後に自動で確定する） */}
+      {!session.is_voluntary && isManagerOrAdmin && !session.is_cancelled && canRegisterResult && (
+        <p className="text-xs px-1" style={{ color: 'var(--gray-500)' }}>
+          {session.is_camp
+            ? '合宿の実績は自動では確定しません。各メンバーの実績を選んで「確定」してください。'
+            : '練習の終了15分後に、全員の実績が予定どおり自動で確定されます（未提出の人は無連絡欠席）。予定と違った人だけ、実績を選んで「確定」してください。'}
+        </p>
       )}
 
       {/* マネージャー/管理者向け：締切のお知らせ文（LINEグループに手で貼る。個人へのLINE送信はしない） */}
@@ -2303,78 +2132,68 @@ function DetailPanel({
                       cards={cardsOf(a.user_id)} onChanged={reloadSessionCards} />
                   )}
 
-                  {/* 予定 + 実績 */}
+                  {/* 予定 + 実績（実績は選び直して［確定］するだけ。空に戻す操作は無い） */}
                   <div className="flex items-center gap-2 flex-wrap mt-1.5">
-                    {/* 未確定: 予定バッジ（＋開始時刻以降なら実績プルダウン＋確定ボタン） */}
-                    {!a.result_status ? (
-                      <>
-                        <div className="flex items-center gap-1">
-                          <span className="text-xs" style={{ color: 'var(--gray-400)' }}>予定:</span>
-                          <span className="text-xs px-1.5 py-0.5 rounded font-medium"
-                            style={{
-                              background: statusGroup?.bg ?? 'var(--gray-100)',
-                              color: statusGroup?.color ?? 'var(--gray-500)',
-                            }}>
-                            {RESULT_STATUS_OPTIONS.find(o => o.value === a.status)?.label ?? a.status}
-                          </span>
-                        </div>
-                        {canRegisterResult && (
-                          <>
-                            <div className="flex items-center gap-1">
-                              <span className="text-xs" style={{ color: 'var(--gray-400)' }}>実績:</span>
-                              <select
-                                value={pendingStatus[a.id] ?? a.status}
-                                disabled={updatingId === a.id}
-                                onChange={e => setPendingStatus(prev => ({ ...prev, [a.id]: e.target.value as AttendanceStatus }))}
-                                className="text-xs rounded-lg border px-1.5 py-0.5 cursor-pointer"
-                                style={{
-                                  borderColor: 'var(--gray-200)',
-                                  background: 'var(--card-bg)',
-                                  color: RESULT_STATUS_OPTIONS.find(o => o.value === (pendingStatus[a.id] ?? a.status))?.color ?? 'var(--gray-700)',
-                                  fontSize: '12px',
-                                }}
-                              >
-                                {RESULT_STATUS_OPTIONS.map(o => (
-                                  <option key={o.value} value={o.value}>{o.label}</option>
-                                ))}
-                              </select>
-                            </div>
-                            <button
-                              onClick={() => handleConfirmOne(a.id, (pendingStatus[a.id] ?? a.status) as AttendanceStatus)}
+                    <div className="flex items-center gap-1">
+                      <span className="text-xs" style={{ color: 'var(--gray-400)' }}>予定:</span>
+                      <span className="text-xs px-1.5 py-0.5 rounded font-medium"
+                        style={{
+                          background: statusGroup?.bg ?? 'var(--gray-100)',
+                          color: statusGroup?.color ?? 'var(--gray-500)',
+                        }}>
+                        {a.status === 'absent_unreported'
+                          ? '未提出'
+                          : RESULT_STATUS_OPTIONS.find(o => o.value === a.status)?.label ?? a.status}
+                      </span>
+                    </div>
+                    {canRegisterResult ? (() => {
+                      const selected = (pendingStatus[a.id] ?? a.result_status ?? a.status) as AttendanceStatus
+                      const unchanged = !!a.result_status && selected === a.result_status
+                      return (
+                        <>
+                          <div className="flex items-center gap-1">
+                            <span className="text-xs" style={{ color: 'var(--gray-400)' }}>実績:</span>
+                            <select
+                              value={selected}
                               disabled={updatingId === a.id}
-                              className="flex items-center gap-1 text-xs px-2 py-0.5 rounded-lg font-semibold cursor-pointer transition-opacity hover:opacity-80"
-                              style={{ background: '#dbeddb', color: '#2f5f44', border: '1px solid #a3c9ab' }}
+                              onChange={e => setPendingStatus(prev => ({ ...prev, [a.id]: e.target.value as AttendanceStatus }))}
+                              className="text-xs rounded-lg border px-1.5 py-0.5 cursor-pointer"
+                              style={{
+                                borderColor: 'var(--gray-200)',
+                                background: 'var(--card-bg)',
+                                color: RESULT_STATUS_OPTIONS.find(o => o.value === selected)?.color ?? 'var(--gray-700)',
+                                fontSize: '12px',
+                              }}
                             >
-                              {updatingId === a.id
-                                ? <span className="w-2.5 h-2.5 border border-current border-t-transparent rounded-full animate-spin" />
-                                : <CheckCircle2 size={11} />}
-                              確定
-                            </button>
-                          </>
-                        )}
-                      </>
-                    ) : (
-                      /* 確定済み: 実績バッジ＋取消ボタン */
-                      <>
-                        <span className="text-xs font-medium px-1.5 py-0.5 rounded"
-                          style={{
-                            background: (confirmedOption?.color ?? '#888') + '22',
-                            color: confirmedOption?.color ?? 'var(--gray-700)',
-                          }}>
-                          実績: {confirmedOption?.label ?? a.result_status}
-                        </span>
-                        <button
-                          onClick={() => handleClear(a.id)}
-                          disabled={clearingId === a.id}
-                          className="flex items-center gap-1 text-xs px-2 py-0.5 rounded-lg font-semibold cursor-pointer transition-opacity hover:opacity-70"
-                          style={{ background: 'var(--gray-100)', color: 'var(--gray-500)', border: '1px solid var(--gray-200)' }}
-                        >
-                          {clearingId === a.id
-                            ? <span className="w-2.5 h-2.5 border border-current border-t-transparent rounded-full animate-spin" />
-                            : <RotateCcw size={10} />}
-                          取消
-                        </button>
-                      </>
+                              {RESULT_STATUS_OPTIONS.map(o => (
+                                <option key={o.value} value={o.value}>{o.label}</option>
+                              ))}
+                            </select>
+                          </div>
+                          <button
+                            onClick={() => handleConfirmOne(a.id, selected)}
+                            disabled={updatingId === a.id || unchanged}
+                            className="flex items-center gap-1 text-xs px-2 py-0.5 rounded-lg font-semibold transition-opacity"
+                            style={unchanged
+                              ? { background: 'transparent', color: '#2f5f44', border: '1px solid transparent', cursor: 'default' }
+                              : { background: '#dbeddb', color: '#2f5f44', border: '1px solid #a3c9ab', cursor: 'pointer' }}
+                          >
+                            {updatingId === a.id
+                              ? <span className="w-2.5 h-2.5 border border-current border-t-transparent rounded-full animate-spin" />
+                              : <CheckCircle2 size={11} />}
+                            {unchanged ? '確定済み' : '確定'}
+                          </button>
+                        </>
+                      )
+                    })() : a.result_status && (
+                      /* 練習の開始前に実績が入っている（当日欠席の自動確定など） */
+                      <span className="text-xs font-medium px-1.5 py-0.5 rounded"
+                        style={{
+                          background: (confirmedOption?.color ?? '#888') + '22',
+                          color: confirmedOption?.color ?? 'var(--gray-700)',
+                        }}>
+                        実績: {confirmedOption?.label ?? a.result_status}
+                      </span>
                     )}
                   </div>
                 </div>

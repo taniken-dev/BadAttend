@@ -54,7 +54,7 @@ export default function SessionYellow({
       <div className="flex items-center gap-1.5 flex-wrap">
         {active.map(c => (
           <span key={c.id} className="flex items-center gap-1 text-xs font-semibold px-1.5 py-0.5 rounded" style={YELLOW_STYLE}>
-            イエロー：{CARD_SOURCE_LABELS[c.source]}{c.reason ? `（${c.reason}）` : ''}
+            イエロー：{CARD_SOURCE_LABELS[c.source]}{c.source === 'unsubmitted' ? '（この週の分）' : ''}{c.reason ? `（${c.reason}）` : ''}
             {c.source === 'manual' && (
               <button type="button" onClick={() => cancel(c)} disabled={busy}
                 className="underline cursor-pointer ml-0.5" style={{ fontSize: '10px' }}>
