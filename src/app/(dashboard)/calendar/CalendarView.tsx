@@ -395,8 +395,8 @@ export default function CalendarView({
     _sessionDate: string,
     newStatus: AttendanceStatus,
     profile: MemberProfile,
-  ) => {
-    if (!userId) return
+  ): Promise<boolean> => {
+    if (!userId) return false
     const { data, error } = await supabase
       .from('attendance_records')
       .upsert({
@@ -408,12 +408,16 @@ export default function CalendarView({
       }, { onConflict: 'session_id,user_id' })
       .select(ATTENDANCE_COLS)
       .single()
-    if (error || !data) return
+    if (error || !data) {
+      alert(`実績を登録できませんでした：${error?.message ?? '登録した記録を読み取れませんでした'}`)
+      return false
+    }
     updateDetail(sessionId, prev => ({
       ...prev,
       attendance: [...prev.attendance, { ...(data as AttendanceRow), profile }],
       unsubmitted: prev.unsubmitted.filter(p => p.id !== memberId),
     }))
+    return true
   }, [userId])
 
   // ── 実績ステータスを1件確定・選び直す ─────────────────────
@@ -471,22 +475,28 @@ export default function CalendarView({
     sessionId: string,
     cancelled: boolean,
     reason: string | null,
-  ) => {
+  ): Promise<boolean> => {
     const detail = details.find(d => d.session.id === sessionId)
-    if (!detail) return
+    if (!detail) return false
     const sessionDate = detail.session.session_date
 
-    await supabase
-      .from('practice_sessions')
-      .update({
-        is_cancelled:        cancelled,
-        cancellation_reason: cancelled ? (reason?.trim() || null) : null,
-      })
-      .eq('id', sessionId)
-
+    // 押した値をすぐ画面に出し、保存に失敗したら元に戻してエラーを出す（#64）
     const patch = { is_cancelled: cancelled, cancellation_reason: cancelled ? (reason?.trim() || null) : null }
+    const before = { is_cancelled: detail.session.is_cancelled, cancellation_reason: detail.session.cancellation_reason }
     updateDetail(sessionId, prev => ({ ...prev, session: { ...prev.session, ...patch } }))
     patchSession(sessionDate, sessionId, patch)
+
+    const { error } = await supabase
+      .from('practice_sessions')
+      .update(patch)
+      .eq('id', sessionId)
+    if (error) {
+      updateDetail(sessionId, prev => ({ ...prev, session: { ...prev.session, ...before } }))
+      patchSession(sessionDate, sessionId, before)
+      alert(`練習を${cancelled ? '休止に' : '再開'}できませんでした：${error.message}`)
+      return false
+    }
+    return true
   }, [details])
 
   // ── 自主練の参加時刻を更新（既存レコードのarrival_timeだけ変更） ──
@@ -1091,8 +1101,8 @@ function DetailPanel({
   onVoluntaryToggle: (attending: boolean, arrivalTime?: string | null) => Promise<void>
   onVoluntaryUpdateTime: (arrivalTime: string | null) => Promise<void>
   onUpdateResultStatus: (id: string, status: AttendanceStatus) => Promise<void>
-  onRegisterForUnsubmitted: (memberId: string, status: AttendanceStatus, profile: MemberProfile) => Promise<void>
-  onToggleCancelled: (cancelled: boolean, reason: string | null) => Promise<void>
+  onRegisterForUnsubmitted: (memberId: string, status: AttendanceStatus, profile: MemberProfile) => Promise<boolean>
+  onToggleCancelled: (cancelled: boolean, reason: string | null) => Promise<boolean>
   onLoadNotice: () => Promise<WindowNotice | null>
 }) {
   type SortKey = 'status' | 'grade' | 'name'
@@ -1528,8 +1538,8 @@ function DetailPanel({
                   disabled={cancelSubmitting}
                   onClick={async () => {
                     setCancelSubmitting(true)
-                    await onToggleCancelled(true, cancelReasonInput)
-                    setCancelFormOpen(false)
+                    const ok = await onToggleCancelled(true, cancelReasonInput)
+                    if (ok) setCancelFormOpen(false)
                     setCancelSubmitting(false)
                   }}
                   className="flex items-center justify-center gap-1 py-2 rounded-xl text-xs font-semibold transition-all cursor-pointer active:scale-95 hover:opacity-80"
@@ -2401,8 +2411,8 @@ function DetailPanel({
                           disabled={registeringId === p.id}
                           onClick={async () => {
                             setRegisteringId(p.id)
-                            await onRegisterForUnsubmitted(p.id, pendingVal, p)
-                            setPendingUnsubmitted(prev => { const n = { ...prev }; delete n[p.id]; return n })
+                            const ok = await onRegisterForUnsubmitted(p.id, pendingVal, p)
+                            if (ok) setPendingUnsubmitted(prev => { const n = { ...prev }; delete n[p.id]; return n })
                             setRegisteringId(null)
                           }}
                           className="flex items-center gap-1 text-xs px-2 py-0.5 rounded-lg font-semibold cursor-pointer transition-opacity hover:opacity-80"
