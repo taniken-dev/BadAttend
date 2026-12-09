@@ -22,6 +22,8 @@ import type { PracticeSession, AttendanceStatus, AbsenceReason, GoogleCalendarEv
 import { CARD_SELECT, type Card } from '@/lib/cards'
 import SessionYellow from '@/components/cards/SessionYellow'
 import PendingBanner from '@/components/PendingBanner'
+import SortChips from '@/components/SortChips'
+import { toggleSortKey } from '@/lib/member-sort'
 import { loadPendingData, pendingFrom, type PendingData } from '@/lib/pending-load'
 import { DEFAULT_NOTIFICATION_SETTINGS, type NotificationSettings } from '@/lib/notification-settings'
 import { loadNotificationSettings } from '@/lib/notification-settings-load'
@@ -1367,9 +1369,7 @@ function DetailPanel({
   const allMembers = sortByKeys(sortMembers(attendance), sortKeys)
 
   function toggleSort(key: SortKey) {
-    setSortKeys(prev =>
-      prev.includes(key) ? prev.filter(k => k !== key) : [...prev, key]
-    )
+    setSortKeys(prev => toggleSortKey(prev, key))
   }
 
   const memberSearchLower = memberSearchQuery.trim().toLowerCase()
@@ -2140,27 +2140,7 @@ function DetailPanel({
 
       {/* 並び替えチップ（自主練以外） */}
       {!session.is_voluntary && attendance.length > 0 && (
-        <div className="flex items-center gap-1.5 flex-wrap">
-          <span className="text-xs font-semibold shrink-0" style={{ color: 'var(--gray-400)' }}>並び替え</span>
-          {SORT_OPTIONS.map(opt => {
-            const idx = sortKeys.indexOf(opt.key)
-            const active = idx !== -1
-            const badge = ['①', '②', '③'][idx]
-            return (
-              <button key={opt.key} type="button" onClick={() => toggleSort(opt.key)}
-                className="flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-semibold transition-all cursor-pointer"
-                style={{
-                  background: active ? 'var(--club-blue)' : 'var(--gray-100)',
-                  color:      active ? 'white'            : 'var(--gray-600)',
-                  border:     active ? '1.5px solid var(--club-blue)' : '1.5px solid var(--gray-200)',
-                }}>
-                {active && <span>{badge}</span>}
-                {opt.label}
-                {active && <X size={10} />}
-              </button>
-            )
-          })}
-        </div>
+        <SortChips options={SORT_OPTIONS} selected={sortKeys} onToggle={toggleSort} />
       )}
 
       {/* 出欠リスト（自主練以外） */}
