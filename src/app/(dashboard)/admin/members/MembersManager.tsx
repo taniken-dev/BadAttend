@@ -22,8 +22,9 @@ import type { Profile, SkillRank } from '@/lib/types'
 import { formatJst, getSkillRankLabel } from '@/lib/utils'
 import { useViewRole } from '@/contexts/ViewRoleContext'
 import type { OrphanUser } from './page'
-import MemberCards from '@/components/cards/MemberCards'
-import { groupCardsByUser, summarizeCards, type Card } from '@/lib/cards'
+import MemberCards, { type AbsenceStreak } from '@/components/cards/MemberCards'
+import RedCandidates from '@/components/cards/RedCandidates'
+import { cardsVisibleToNonAdmin, groupCardsByUser, redCandidates, summarizeCards, type Card } from '@/lib/cards'
 import SortChips from '@/components/SortChips'
 import {
   DEFAULT_MEMBER_SORT,
@@ -61,6 +62,7 @@ export default function MembersManager({
   orphanUsers = [],
   cards = [],
   sessionDates = {},
+  absenceStreaks = {},
   today,
 }: {
   members: Profile[]
@@ -68,6 +70,7 @@ export default function MembersManager({
   orphanUsers?: OrphanUser[]
   cards?: Card[]
   sessionDates?: Record<string, string>
+  absenceStreaks?: Record<string, AbsenceStreak>  // 今の連続欠席（manager・admin のときだけ入る）
   today: string
 }) {
   const supabase = createClient()
@@ -94,6 +97,12 @@ export default function MembersManager({
       state.map(m => (m.id === id ? { ...m, ...patch } : m)),
   )
   const isBusy = (id: string) => updating === id || (isPending && pendingIds.has(id))
+  // レッドの確定・見送りも、押したらすぐ反映する（失敗したら transition の終了で元に戻る）
+  const [optimisticCards, patchCard] = useOptimistic(
+    cards,
+    (state, { id, patch }: { id: string; patch: Partial<Card> }) =>
+      state.map(c => (c.id === id ? { ...c, ...patch } : c)),
+  )
 
   const roleOrder: Record<string, number> = { admin: 0, manager: 1, member: 2, coach: 3 }
   const sortByRoleGradeName = (a: Profile, b: Profile) => {
@@ -106,7 +115,17 @@ export default function MembersManager({
     return nameA.localeCompare(nameB, 'ja')
   }
   const pending  = useMemo(() => optimisticMembers.filter(m => !m.is_approved && m.is_active !== false), [optimisticMembers])
-  const cardsByUser = useMemo(() => groupCardsByUser(cards), [cards])
+  // 候補と見送りのレッドは admin にだけ返る。admin が別の役職の見え方にしているときは隠す
+  const visibleCards = useMemo(
+    () => (viewRole === 'admin' ? optimisticCards : cardsVisibleToNonAdmin(optimisticCards)),
+    [optimisticCards, viewRole],
+  )
+  const cardsByUser = useMemo(() => groupCardsByUser(visibleCards), [visibleCards])
+  const candidateReds = useMemo(() => {
+    const activeIds = new Set(optimisticMembers.filter(m => m.is_active !== false).map(m => m.id))
+    return viewRole === 'admin' ? redCandidates(visibleCards).filter(c => activeIds.has(c.user_id)) : []
+  }, [visibleCards, optimisticMembers, viewRole])
+  const nameById = useMemo(() => new Map(optimisticMembers.map(m => [m.id, displayName(m)])), [optimisticMembers])
   // 並び替えのチップで選んだ順に並べる。開いたときは「カード」（レッド → 今月のイエロー → それ以外）
   const approved = useMemo(() => sortMembersByKeys(
     optimisticMembers.filter(m => m.is_approved && m.is_active !== false),
@@ -202,6 +221,17 @@ export default function MembersManager({
     })
   }
 
+  function decideRed(card: Card, confirmIt: boolean) {
+    setPendingIds(prev => new Set(isPending ? prev : []).add(card.id))
+    startTransition(async () => {
+      patchCard({ id: card.id, patch: { status: confirmIt ? 'confirmed' : 'dismissed', decided_at: new Date().toISOString() } })
+      const { error } = await supabase.rpc('decide_red', { p_card: card.id, p_confirm: confirmIt })
+      if (error) { showToast(`レッドを${confirmIt ? '確定' : '見送りに'}できませんでした：${error.message}`, false); return }
+      showToast(confirmIt ? 'レッドを確定しました' : 'レッドを見送りました', true)
+      startTransition(() => router.refresh())
+    })
+  }
+
   function updateSkillRank(id: string, rank: SkillRank) {
     updateProfile(id, { skill_rank: rank }, '技術ランクを更新しました')
   }
@@ -293,6 +323,16 @@ export default function MembersManager({
           </div>
         </div>
       )}
+
+      {/* 確認待ちのレッド（admin だけ） */}
+      <RedCandidates
+        candidates={candidateReds}
+        cardsByUser={cardsByUser}
+        nameOf={id => nameById.get(id) ?? '（不明）'}
+        sessionDates={sessionDates}
+        onDecide={decideRed}
+        isBusy={isBusy}
+      />
 
       {/* 承認待ち（effectiveReadOnly では非表示） */}
       {!effectiveReadOnly && pending.length > 0 && (
@@ -584,6 +624,9 @@ export default function MembersManager({
                             today={today}
                             canAddYellow={canAddYellow}
                             canResolveRed={canResolveRed}
+                            streak={canAddYellow ? absenceStreaks[m.id] ?? null : null}
+                            onDecideRed={decideRed}
+                            isCardBusy={isBusy}
                           />
                         </div>
                       )}

@@ -92,7 +92,7 @@ export default async function DashboardPage() {
     // 自分のイエロー・レッドカード（解除されていないもの。coach は不要）
     isCoach
       ? Promise.resolve({ data: null })
-      : supabase.from('cards').select('color, period_month, resolved_at').eq('user_id', user.id).is('resolved_at', null),
+      : supabase.from('cards').select('color, period_month, resolved_at, status').eq('user_id', user.id).is('resolved_at', null),
     // 未提出の催促（提出期間中に出していない通常練習。coach は不要）
     isCoach ? Promise.resolve(null) : loadPendingData(supabase, user.id),
     // 通知のオン・オフ（管理者が設定画面で帯を切っていれば出さない）
@@ -102,7 +102,7 @@ export default async function DashboardPage() {
     ? pendingFrom(pendingData, profile?.joined_at ?? null)
     : null
   // 今の枚数だけを見せる（何枚でレッドかは出さない）
-  const myCardSummary = summarizeCards((myCards ?? []) as Pick<Card, 'color' | 'period_month' | 'resolved_at'>[], today)
+  const myCardSummary = summarizeCards((myCards ?? []) as Pick<Card, 'color' | 'period_month' | 'resolved_at' | 'status'>[], today)
 
   const warnedUserIds = ((warningData ?? []) as WarningFlag[]).map(w => w.user_id)
 

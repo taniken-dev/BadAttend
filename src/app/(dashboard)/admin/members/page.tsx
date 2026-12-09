@@ -4,6 +4,7 @@ import MembersManager from './MembersManager'
 import type { Profile } from '@/lib/types'
 import { getSessionUser, getMyProfile } from '@/lib/supabase/session'
 import { CARD_SELECT, type Card } from '@/lib/cards'
+import type { AbsenceStreak } from '@/components/cards/MemberCards'
 import { toJstDateStr } from '@/lib/registration'
 
 export interface OrphanUser {
@@ -38,7 +39,8 @@ export default async function AdminMembersPage() {
     ? await supabase.rpc('get_orphan_users')
     : { data: [] }
 
-  // イエロー・レッドカード（RLS で、部員は自分の分だけ・manager/admin/coach は全員分が返る）
+  // イエロー・レッドカード（RLS で、部員は自分の分だけ・manager/admin/coach は全員分が返る。
+  // レッドの候補と見送りは admin にだけ返る）
   // （カードの設定は管理者の設定画面 /admin/settings に移した）
   const { data: cardData } = await supabase.from('cards').select(CARD_SELECT)
   const cards = (cardData ?? []) as Card[]
@@ -52,6 +54,15 @@ export default async function AdminMembersPage() {
     ((sessionData ?? []) as { id: string; session_date: string }[]).map(s => [s.id, s.session_date])
   )
 
+  // 今続いている連続欠席（manager・admin だけが呼べる RPC。しきい値は返らない）
+  const absenceStreaks: Record<string, AbsenceStreak> = {}
+  if (myProfile.role === 'admin' || myProfile.role === 'manager') {
+    const { data: streakData } = await supabase.rpc('current_absence_streaks')
+    for (const r of (streakData ?? []) as { user_id: string; absences: number; since: string }[]) {
+      absenceStreaks[r.user_id] = { absences: r.absences, since: r.since }
+    }
+  }
+
   return (
     <MembersManager
       members={(members ?? []) as Profile[]}
@@ -59,6 +70,7 @@ export default async function AdminMembersPage() {
       orphanUsers={(orphanData ?? []) as OrphanUser[]}
       cards={cards}
       sessionDates={sessionDates}
+      absenceStreaks={absenceStreaks}
       today={toJstDateStr(new Date())}
     />
   )
