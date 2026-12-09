@@ -63,6 +63,18 @@ describe('sortMembersByKeys', () => {
   })
 })
 
+describe('確認待ちのレッド', () => {
+  it('確定したレッド → 確認待ちのレッド → イエロー の順', () => {
+    const st = {
+      c: { redActive: 0, redCandidate: 0, yellowThisMonth: 3 },
+      d: { redActive: 0, redCandidate: 1, yellowThisMonth: 0 },
+      e: { redActive: 1, redCandidate: 0, yellowThisMonth: 0 },
+    }
+    const of = id => st[id] ?? { redActive: 0, yellowThisMonth: 0 }
+    assert.deepEqual(ids(sortMembersByKeys(members, ['card'], of)), ['e', 'd', 'c', 'a', 'b', 'f'])
+  })
+})
+
 describe('toggleSortKey', () => {
   it('無ければ最後に足し、あれば外す', () => {
     assert.deepEqual(toggleSortKey(['card'], 'grade'), ['card', 'grade'])

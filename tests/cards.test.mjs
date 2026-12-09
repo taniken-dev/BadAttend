@@ -13,6 +13,11 @@ import {
   summarizeCards,
   groupCardsByUser,
   yellowsBehindRed,
+  isActiveRed,
+  isRedCandidate,
+  cardsVisibleToNonAdmin,
+  redCandidates,
+  redCardTitle,
 } from '../src/lib/cards.ts'
 
 const card = (over) => ({
@@ -31,6 +36,8 @@ const card = (over) => ({
   created_at: '2026-11-05T10:00:00Z',
   resolved_at: null,
   resolved_by: null,
+  status: over.color === 'red' ? 'confirmed' : null,
+  decided_at: null,
   ...over,
 })
 
@@ -66,7 +73,55 @@ describe('summarizeCards', () => {
     assert.equal(summarizeCards(cards, '2027-03-01').redActive, 1)
   })
   it('カードがなければ0枚', () => {
-    assert.deepEqual(summarizeCards([], '2026-11-20'), { yellowThisMonth: 0, redActive: 0 })
+    assert.deepEqual(summarizeCards([], '2026-11-20'), { yellowThisMonth: 0, redActive: 0, redCandidate: 0 })
+  })
+  it('レッドは確定したものだけ数え、候補は別に数える。見送りは数えない', () => {
+    const reds = [
+      card({ color: 'red', source: 'yellow_limit', seq: 1, status: 'confirmed' }),
+      card({ color: 'red', source: 'yellow_limit', seq: 2, status: 'candidate' }),
+      card({ color: 'red', source: 'streak', seq: 1, status: 'candidate' }),
+      card({ color: 'red', source: 'streak', seq: 2, status: 'dismissed' }),
+    ]
+    assert.deepEqual(summarizeCards(reds, '2026-11-20'), { yellowThisMonth: 0, redActive: 1, redCandidate: 2 })
+  })
+})
+
+describe('レッドの状態', () => {
+  const confirmed = card({ id: 'c', color: 'red', source: 'manual_red', seq: 1, status: 'confirmed' })
+  const resolved  = card({ id: 'r', color: 'red', source: 'yellow_limit', seq: 1, status: 'confirmed', resolved_at: '2026-11-10T00:00:00Z' })
+  const cand1     = card({ id: 'k1', color: 'red', source: 'streak', seq: 1, status: 'candidate', created_at: '2026-11-08T00:00:00Z' })
+  const cand2     = card({ id: 'k2', color: 'red', source: 'yellow_limit', seq: 2, status: 'candidate', created_at: '2026-11-02T00:00:00Z' })
+  const dismissed = card({ id: 'd', color: 'red', source: 'yellow_limit', seq: 3, status: 'dismissed' })
+  const yellow    = card({ id: 'y' })
+
+  it('確定して消されていないレッドだけが「今のレッド」', () => {
+    assert.equal(isActiveRed(confirmed), true)
+    assert.equal(isActiveRed(resolved), false)
+    assert.equal(isActiveRed(cand1), false)
+    assert.equal(isActiveRed(dismissed), false)
+    assert.equal(isActiveRed(yellow), false)
+  })
+  it('候補を見分ける', () => {
+    assert.equal(isRedCandidate(cand1), true)
+    assert.equal(isRedCandidate(confirmed), false)
+    assert.equal(isRedCandidate(yellow), false)
+  })
+  it('admin 以外の見え方では、候補と見送りを除く', () => {
+    assert.deepEqual(
+      cardsVisibleToNonAdmin([confirmed, resolved, cand1, dismissed, yellow]).map(c => c.id),
+      ['c', 'r', 'y'],
+    )
+  })
+  it('確認待ちは古い順', () => {
+    assert.deepEqual(redCandidates([confirmed, cand1, yellow, cand2, dismissed]).map(c => c.id), ['k2', 'k1'])
+  })
+})
+
+describe('redCardTitle', () => {
+  it('きっかけごとの見出し', () => {
+    assert.equal(redCardTitle({ source: 'yellow_limit', period_month: '2026-12-01', range_from: null, range_to: null }), '12月のイエローの累積')
+    assert.equal(redCardTitle({ source: 'streak', period_month: '2026-12-01', range_from: '2026-12-02', range_to: '2026-12-16' }), '連続欠席（12/2〜12/16）')
+    assert.equal(redCardTitle({ source: 'manual_red', period_month: '2026-12-01', range_from: null, range_to: null }), '管理者の判断')
   })
 })
 
