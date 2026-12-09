@@ -25,6 +25,8 @@ import PendingBanner from '@/components/PendingBanner'
 import SortChips from '@/components/SortChips'
 import { toggleSortKey } from '@/lib/member-sort'
 import { loadPendingData, pendingFrom, type PendingData } from '@/lib/pending-load'
+import { loadClassHistory } from '@/lib/class-history-load'
+import { suggestClassNames, type ClassHistoryItem } from '@/lib/class-suggestions'
 import { DEFAULT_NOTIFICATION_SETTINGS, type NotificationSettings } from '@/lib/notification-settings'
 import { loadNotificationSettings } from '@/lib/notification-settings-load'
 
@@ -1153,6 +1155,8 @@ function DetailPanel({
   const [selfSubmitting,  setSelfSubmitting]  = useState(false)
   const [selfError,       setSelfError]       = useState<string | null>(null)
   const [selfIsEditing,   setSelfIsEditing]   = useState(false)
+  // 理由が授業のときの授業名の候補（本人の過去の記述から。#28）。授業を選んだときに初めて読む
+  const [classHistory,    setClassHistory]    = useState<ClassHistoryItem[] | null>(null)
   const [memberSearchQuery, setMemberSearchQuery] = useState('')
 
   // 練習休止トグル用
@@ -1269,6 +1273,17 @@ function DetailPanel({
   // 合宿・部会・自主練の記述は任意（「その他」のときだけ必須）
   const selfNeedsReason = selfIsAbsent || selfIsTardy
   const selfDetailRequired = selfNeedsReason && (isPlain || selfReason === 'other')
+  useEffect(() => {
+    if (selfReason !== 'class' || classHistory !== null || !userId) return
+    let cancelled = false
+    loadClassHistory(createClient(), userId)
+      .then(items => { if (!cancelled) setClassHistory(items) })
+      .catch(() => { if (!cancelled) setClassHistory([]) })  // 候補が出ないだけで、入力はできる
+    return () => { cancelled = true }
+  }, [selfReason, classHistory, userId])
+  const classSuggestions = selfReason === 'class' && classHistory
+    ? suggestClassNames(classHistory, session.session_date)
+    : []
   // 遅刻の参加予定時刻は、練習開始の30分後から練習終了の1時間前（授業なら30分前）まで
   //（DB の arrival_time_limit と同じ上限。理由を変えて上限を超えた時刻は選び直してもらう）
   const arrivalOptions = arrivalTimeOptions(session.start_time, session.end_time, selfReason)
@@ -1967,6 +1982,27 @@ function DetailPanel({
                     }
                     maxLength={200}
                   />
+                  {/* 授業名の候補（押すと欄に入る。入った後で直せる） */}
+                  {classSuggestions.length > 0 && (
+                    <div className="flex items-center gap-1.5 flex-wrap -mt-1">
+                      <span className="text-xs" style={{ color: 'var(--gray-500)' }}>前に書いた授業</span>
+                      {classSuggestions.map(name => {
+                        const chosen = selfDetail.trim() === name
+                        return (
+                          <button key={name} type="button" onClick={() => setSelfDetail(name)}
+                            aria-pressed={chosen}
+                            className="text-xs px-2.5 py-1 rounded-full cursor-pointer transition-colors"
+                            style={{
+                              border: `1px solid ${chosen ? '#38869e' : 'var(--gray-200)'}`,
+                              background: chosen ? 'color-mix(in srgb, #38869e 15%, var(--gray-100))' : 'var(--gray-100)',
+                              color: chosen ? '#38869e' : 'var(--gray-700)',
+                            }}>
+                            {name}
+                          </button>
+                        )
+                      })}
+                    </div>
+                  )}
                   <p className="text-xs -mt-1" style={{ color: 'var(--gray-500)' }}>
                     書いた内容は、本人とマネージャー・管理者・顧問だけが見られます
                   </p>
